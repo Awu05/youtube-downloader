@@ -1,8 +1,9 @@
 # Settings come from a .env file next to this one (copy .env.example to .env and edit it).
 services:
   ytrec:
+    # Prebuilt image from GitHub (published for every version tag); `--build` builds from source instead
+    image: ${YTREC_IMAGE:-ghcr.io/awu05/youtube-downloader:latest}
     build: .
-    image: ytrec:latest
     container_name: ytrec
     restart: unless-stopped
     ports:

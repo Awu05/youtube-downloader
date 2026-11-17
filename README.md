@@ -22,13 +22,31 @@ pip install -U yt-dlp
 
 ## Run it on a home server (Docker)
 
+Prebuilt images for amd64 and arm64 are published to
+`ghcr.io/awu05/youtube-downloader` for every version tag. On the server you only need
+`docker-compose.yml` and `.env`:
+
 ```bash
-git clone <this repo> && cd yt-live-recorder
-cp .env.example .env             # then set YTREC_PASSWORD (and TZ, paths) in .env
-docker compose up -d --build     # dashboard at http://<server-ip>:8765
-docker compose logs -f           # follow logs
-docker compose down              # stop (in-progress recordings are finalised)
+cp .env.example .env                  # then set YTREC_PASSWORD (and TZ, paths) in .env
+docker compose pull                   # get the published image
+docker compose up -d --no-build       # dashboard at http://<server-ip>:8765
+docker compose logs -f                # follow logs
+docker compose down                   # stop (in-progress recordings are finalised)
 ```
+
+To update: `docker compose pull && docker compose up -d --no-build`. To build from source
+instead, use `docker compose up -d --build`.
+
+### Publishing a new version
+
+Push a version tag (or publish a GitHub release, which creates one):
+
+```bash
+git tag v1.0.0 && git push origin v1.0.0
+```
+
+The *Publish Docker image* workflow then builds and pushes `1.0.0`, `1.0`, `1` and `latest`.
+Pre-release tags like `v1.1.0-rc.1` get only their own tag, not `latest`.
 
 - **Login**: the dashboard asks for `YTREC_PASSWORD`. Sessions last 30 days; use *Sign out* to end one.
 - **Auto-download**: when a recording or download finishes, an open dashboard tab saves the file to
