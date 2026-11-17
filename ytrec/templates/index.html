@@ -228,8 +228,15 @@ document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => {
   document.querySelectorAll(".pane").forEach(p => p.hidden = p.dataset.pane !== b.dataset.tab);
 });
 
+// The list is re-rendered every 2 s; remember which logs are open so they stay open.
+const openLogs = new Set();
+$("#recs").addEventListener("toggle", e => {
+  const id = e.target.dataset?.log;
+  if (id) e.target.open ? openLogs.add(id) : openLogs.delete(id);
+}, true);
+
 function renderRecs(recs) {
-  $("#recs").innerHTML = recs.length ? recs.map(r => `
+  $("#recs").innerHTML =recs.length ? recs.map(r => `
     <div>
       <span class="badge s-${r.status}">${r.status}</span>
       <div class="grow">
@@ -240,7 +247,7 @@ function renderRecs(recs) {
           esc(r.size), esc(r.speed), r.eta && ACTIVE.includes(r.status) ? "ETA " + esc(r.eta) : ""].filter(Boolean).join(" · ")}</div>
         ${r.kind === "download" && ACTIVE.includes(r.status) ? `<div class="bar"><i style="width:${r.progress || 0}%"></i></div>` : ""}
         ${r.output_file ? `<div class="meta">${esc(r.output_file)}</div>` : ""}
-        <details><summary class="meta">log</summary><pre>${esc(r.log_tail.join("\n"))}</pre></details>
+        <details data-log="${r.id}" ${openLogs.has(r.id) ? "open" : ""}><summary class="meta">log</summary><pre>${esc(r.log_tail.join("\n"))}</pre></details>
       </div>
       ${ACTIVE.includes(r.status)
         ? `<button class="small" onclick="stopRec('${r.id}')">${r.kind === "download" ? "Cancel" : "Stop"}</button>`
