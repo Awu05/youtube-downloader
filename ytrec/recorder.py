@@ -51,6 +51,7 @@ class LiveOptions:
     end: str = ""
     max_height: int = 0        # 0 = Settings quality, -1 = audio only, else e.g. 1080
     chat: bool = False         # also save the live chat (.live_chat.json)
+    stamp: str = ""            # set by validate(); shared by the video and chat file names
 
     def validate(self) -> "LiveOptions":
         if self.mode not in LIVE_MODES:
@@ -58,6 +59,7 @@ class LiveOptions:
         self.duration = max(0, int(self.duration or 0))
         self.max_height = int(self.max_height or 0)
         self.chat = bool(self.chat)
+        self.stamp = time.strftime("%Y-%m-%d %H_%M_%S")
         if self.mode == "range":
             self.start, self.end = (self.start or "0").strip(), (self.end or "").strip()
             if not TIME_RE.match(self.start) or not TIME_RE.match(self.end):
@@ -127,6 +129,10 @@ class Recording:
     _timer_started: bool = False
     _range: tuple[int, int] | None = None   # (start, end) seconds for a time-range clip
     _released: float = 0.0                  # broadcast start (unix time), if known
+    _done: bool = False                     # pump thread finished (file finalised, history saved)
+    _tag: str = ""                          # unique part of a from-start recording's file name
+    position: int | None = None             # from-start: seconds of the broadcast fetched so far
+    behind: int | None = None               # from-start: seconds behind the live edge
     _chat_proc: subprocess.Popen | None = None
 
     def to_dict(self) -> dict:
@@ -139,6 +145,7 @@ class Recording:
             "size": self.size, "speed": self.speed, "return_code": self.return_code,
             "log_tail": list(self.log)[-15:], "kind": self.kind, "label": self.label,
             "progress": self.progress, "eta": self.eta, "item": self.item,
+            "position": self.position, "behind": self.behind,
         }
 
     @property
@@ -146,17 +153,29 @@ class Recording:
         return self.status in ACTIVE
 
 
+# --no-mtime: files are dated when saved here (automatic cleanup ages files by that).
+# Files often land on a Windows disk (e.g. a Docker bind mount), where a folder or file name may not
+# end in a space or dot, nor contain : ? < > | * ". Channel names like "fxalexg " broke this.
+SAFE_NAMES = ["--windows-filenames", "--no-mtime",
+              "--replace-in-metadata", "title,channel,uploader,playlist_title", r"^\s+|\s+$", ""]
+
+
 def ytdlp_command() -> list[str]:
     exe = shutil.which("yt-dlp")
-    return [exe] if exe else [sys.executable, "-m", "yt_dlp"]
+    return ([exe] if exe else [sys.executable, "-m", "yt_dlp"]) + SAFE_NAMES
 
 
 def live_template(s: Settings, o: LiveOptions | None = None) -> str:
     out = Path(s.output_dir).expanduser()
-    clip = ""
+    suffix = ""
+    if o and o.mode in ("full", "range"):
+        # yt-dlp only appends a timestamp to live titles when recording from now; from-start titles are
+        # bare, so a second full/range recording of the same stream would hit "already downloaded".
+        suffix = f" (recorded {o.stamp or time.strftime('%Y-%m-%d %H_%M_%S')})"
     if o and o.mode == "range":   # no ':' so the name is valid on Windows too
-        clip = f" (clip {fmt_secs(to_seconds(o.start)).replace(':', '.')}-{fmt_secs(to_seconds(o.end)).replace(':', '.')})"
-    return str(out / "%(channel,uploader|Unknown)s" / f"%(upload_date>%Y-%m-%d)s %(title).150B{clip} [%(id)s].%(ext)s")
+        suffix = (f" (clip {fmt_secs(to_seconds(o.start)).replace(':', '.')}-"
+                  f"{fmt_secs(to_seconds(o.end)).replace(':', '.')})" + suffix)
+    return str(out / "%(channel,uploader|Unknown)s" / f"%(upload_date>%Y-%m-%d)s %(title).150B{suffix} [%(id)s].%(ext)s")
 
 
 def live_format(s: Settings, o: LiveOptions) -> str:
@@ -248,8 +267,9 @@ def describe(o: DownloadOptions) -> str:
 
 
 class RecordingManager:
-    def __init__(self, settings_getter):
+    def __init__(self, settings_getter, on_finished=None):
         self._settings = settings_getter
+        self._on_finished = on_finished   # called with rec.to_dict() when a job ends (history)
         self._lock = threading.Lock()
         self.recordings: dict[str, Recording] = {}
 
@@ -280,8 +300,9 @@ class RecordingManager:
                 rec._range = (to_seconds(opts.start), to_seconds(opts.end))
             self.recordings[rec.id] = rec
         self._launch(rec, build_command(url, s, opts))
-        if rec._range and rec._proc:
-            threading.Thread(target=self._watch_range, args=(rec,), daemon=True).start()
+        if opts.mode in ("full", "range") and rec._proc:
+            rec._tag = f"(recorded {opts.stamp})"
+            threading.Thread(target=self._watch_from_start, args=(rec,), daemon=True).start()
         if opts.chat and rec._proc:
             try:
                 rec._chat_proc = subprocess.Popen(build_chat_command(url, s, opts), stdout=subprocess.DEVNULL,
@@ -313,20 +334,24 @@ class RecordingManager:
             rec._auto_stopped = True
             self.stop(rec.id)
 
-    def _watch_range(self, rec: Recording) -> None:
-        """Stop a from-start recording once every stream has been fetched past the range end.
+    def _watch_from_start(self, rec: Recording) -> None:
+        """Track a from-start recording's position in the broadcast: shows catch-up progress,
+        and for a time range, stops once every stream has been fetched past the range end.
 
         yt-dlp keeps '<file>.f<format>.<ext>.ytdl' state files with the current fragment index;
         YouTube live fragments are a fixed length, estimated from the broadcast's age.
         """
         import json
-        out = Path(self._settings().output_dir).expanduser()
-        end = rec._range[1] + 10   # a little slack so the cut has data to land on
+        end = rec._range[1] + 10 if rec._range else None   # slack so the cut has data to land on
+        spf = 0.0
         while rec._proc.poll() is None:
             time.sleep(3)
             if not rec.video_id:
                 continue
-            states = [p for p in out.rglob("*.ytdl") if f"[{rec.video_id}]" in p.name and "(clip " in p.name]
+            folder = Path(rec.output_file).parent if rec.output_file else None
+            if not folder or not folder.is_dir():
+                continue
+            states = [p for p in folder.glob("*.ytdl") if f"[{rec.video_id}]" in p.name and rec._tag in p.name]
             idx, count = [], 0
             for p in states:
                 try:
@@ -337,12 +362,14 @@ class RecordingManager:
                     pass
             if not idx:
                 continue
-            spf = (time.time() - rec._released) / count if rec._released and count else 5.0
-            if not 0.5 <= spf <= 10:
-                spf = 5.0
-            got = min(idx) * spf
-            rec.size = f"{fmt_secs(int(got))} fetched"
-            if got >= end:
+            if not spf:   # fragment length, measured once: broadcast age / fragments available
+                spf = (time.time() - rec._released) / count if rec._released and count else 5.0
+                if not 0.5 <= spf <= 10:
+                    spf = 5.0
+            rec.position = int(min(idx) * spf)
+            edge = time.time() - rec._released if rec._released else max(count, max(idx)) * spf
+            rec.behind = max(0, int(edge - rec.position))
+            if end is not None and rec.position >= end:
                 self._auto_stop(rec, f"reached {fmt_secs(rec._range[1])}")
                 return
 
@@ -404,6 +431,7 @@ class RecordingManager:
         except OSError as e:
             rec.status, rec.ended_at = "failed", time.time()
             rec.log.append(f"failed to launch yt-dlp: {e}")
+            self._finished(rec)
             return rec
         threading.Thread(target=self._pump, args=(rec,), daemon=True).start()
         return rec
@@ -482,6 +510,19 @@ class RecordingManager:
                 rec._chat_proc.wait(timeout=15)
             except subprocess.TimeoutExpired:
                 rec._chat_proc.terminate()
+        if rec.kind == "live" and rec.output_file and not Path(rec.output_file).exists():
+            # an interrupted from-start recording only logs the per-format file (….f140.mkv),
+            # which is deleted once yt-dlp merges it into the final file
+            base = re.sub(r"\.f\d+\.\w+$", "", rec.output_file)
+            exts = [self._settings().container, "mkv", "mp4", "webm", "m4a", "ts", "mp3", "opus"]
+            merged = next((Path(f"{base}.{e}") for e in dict.fromkeys(exts) if Path(f"{base}.{e}").is_file()), None)
+            if merged:
+                rec.output_file = str(merged)
+        if rec.output_file and re.search(r"\.f\d+\.\w+$", rec.output_file):
+            # stopped before yt-dlp merged video + audio: don't offer a video-only/audio-only piece
+            # as "the" file (auto-download would send it); the pieces stay under Files on server
+            rec.log.append("[ytrec] stopped before video and audio were merged; partial files kept on the server")
+            rec.output_file = ""
         if rec._chat_proc:
             self._finalise_chat(rec)
         if rec._range:
@@ -497,8 +538,32 @@ class RecordingManager:
             rec.status = "stopped"
         elif rec.return_code == 0:
             rec.status = "finished"
+        elif rec.kind == "live" and self._ended_cleanly(rec):
+            # When a stream ends yt-dlp may exit non-zero ("Video is no longer live ... giving up")
+            # even though it merged and saved the complete file.
+            rec.status = "finished"
+            rec.log.append(f"[ytrec] yt-dlp exited with code {rec.return_code}, but the recording was saved")
         else:
             rec.status = "failed"
+        self._finished(rec)
+
+    def _finished(self, rec: Recording) -> None:
+        if self._on_finished:
+            try:
+                self._on_finished(rec.to_dict())
+            except Exception as e:  # history must never break a recording
+                rec.log.append(f"[ytrec] could not save to history: {e}")
+        rec._done = True
+
+    @staticmethod
+    def _ended_cleanly(rec: Recording) -> bool:
+        """Non-zero exit, but the stream had ended and yt-dlp merged a real output file."""
+        f = Path(rec.output_file) if rec.output_file else None
+        if not f or not f.is_file() or f.stat().st_size == 0 or re.search(r"\.f\d+\.\w+$", f.name):
+            return False   # nothing, or only an unmerged per-format file
+        lines = list(rec.log)
+        ended = any("no longer live" in line or "live event has ended" in line.lower() for line in lines)
+        return ended and not any(line.startswith("ERROR:") for line in lines)
 
     @staticmethod
     def _parse_download(rec: Recording, line: str) -> None:

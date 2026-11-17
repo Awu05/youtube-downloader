@@ -24,19 +24,33 @@ class Settings:
     container: str = "mkv"           # mkv survives interruptions better than mp4
     live_from_start: bool = False    # grab the DVR buffer from the beginning
     cookies_file: str = ""           # for members-only / age-restricted streams
+    retention_days: int = 3          # delete files older than this from the server (0 = keep forever)
     channels: list[Channel] = field(default_factory=list)
+
+
+def _safe_output_dir(v: str) -> str:
+    """The recordings folder is cleaned up automatically, so it must be a dedicated folder,
+    not a drive root or the home directory itself."""
+    p = Path(v or "").expanduser().resolve()
+    if not str(v).strip() or p == Path(p.anchor) or p == Path.home().resolve():
+        raise ValueError("output folder must be a dedicated folder (not a drive root or your home folder)")
+    return str(v).strip()
 
 
 class ConfigStore:
     def __init__(self, path: Path = DEFAULT_PATH):
         self.path = Path(path)
         self._lock = threading.Lock()
+        self.locked: set[str] = set()   # settings fixed by the server (e.g. output_dir via -o), not editable
         self.settings = self._load()
 
     def _load(self) -> Settings:
         if not self.path.exists():
             return Settings()
         data = json.loads(self.path.read_text())
+        # Configs from before automatic cleanup existed keep it off: never start deleting
+        # someone's files after an upgrade without them choosing a retention period.
+        data.setdefault("retention_days", 0)
         channels = [Channel(**c) for c in data.pop("channels", [])]
         known = Settings.__dataclass_fields__
         return Settings(**{k: v for k, v in data.items() if k in known}, channels=channels)
@@ -50,12 +64,16 @@ class ConfigStore:
 
     def update(self, **values) -> Settings:
         for k, v in values.items():
-            if k in Settings.__dataclass_fields__ and k != "channels":
+            if k in Settings.__dataclass_fields__ and k != "channels" and k not in self.locked:
                 cur = getattr(self.settings, k)
                 if isinstance(cur, bool):
                     v = v if isinstance(v, bool) else str(v).lower() in ("1", "true", "yes", "on")
                 else:
                     v = type(cur)(v)
+                if k in ("retention_days", "poll_interval"):
+                    v = max(0, v)
+                if k == "output_dir":
+                    v = _safe_output_dir(v)
                 setattr(self.settings, k, v)
         self.save()
         return self.settings

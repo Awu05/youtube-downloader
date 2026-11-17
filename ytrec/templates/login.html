@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in · YouTube Recorder</title>
+<style>
+  :root { --bg:#f6f6f4; --card:#fff; --text:#1c1c1a; --muted:#6b6b66; --line:#e3e3de; --accent:#d8322b; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#141413; --card:#1e1e1c; --text:#ecebe6; --muted:#9a9a93; --line:#2e2e2b; }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; min-height:100vh; display:grid; place-items:center; padding:16px; background:var(--bg);
+         color:var(--text); font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif; }
+  form { width:100%; max-width:340px; background:var(--card); border:1px solid var(--line); border-radius:12px;
+         padding:24px; display:flex; flex-direction:column; gap:12px; }
+  h1 { font-size:20px; margin:0 0 4px; display:flex; align-items:center; gap:10px; }
+  h1 span { width:12px; height:12px; border-radius:50%; background:var(--accent); }
+  input { padding:10px 12px; border-radius:7px; border:1px solid var(--line); background:var(--bg);
+          color:var(--text); font:inherit; }
+  button { padding:10px 14px; border-radius:7px; border:1px solid var(--accent); background:var(--accent);
+           color:#fff; font:inherit; cursor:pointer; }
+  .err { color:var(--accent); font-size:14px; margin:0; }
+</style>
+</head>
+<body>
+<form method="post">
+  <h1><span></span>YouTube Recorder</h1>
+  <input type="password" name="password" placeholder="Password" aria-label="Password" autofocus required
+         autocomplete="current-password">
+  {% if error %}<p class="err">{{ error }}</p>{% endif %}
+  <button>Sign in</button>
+</form>
+</body>
+</html>

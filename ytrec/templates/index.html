@@ -3,7 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Live Recorder</title>
+<title>YouTube Recorder</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <style>
   :root { --bg:#f6f6f4; --card:#fff; --text:#1c1c1a; --muted:#6b6b66; --line:#e3e3de;
           --accent:#d8322b; --ok:#2f8f4e; --warn:#b7791f; }
@@ -24,7 +25,9 @@
   button { padding:9px 14px; border-radius:7px; border:1px solid var(--line); background:var(--card);
          color:var(--text); font:inherit; cursor:pointer; white-space:nowrap; }
   button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
-  button.small { padding:4px 10px; font-size:13px; }
+  button.small, a.btn { padding:4px 10px; font-size:13px; }
+  a.btn { border:1px solid var(--line); border-radius:7px; background:var(--card); color:var(--text);
+          text-decoration:none; white-space:nowrap; }
   .list > div { display:flex; align-items:center; gap:12px; padding:10px 0; border-top:1px solid var(--line); }
   .list > div:first-child { border-top:0; }
   .grow { flex:1; min-width:0; }
@@ -51,6 +54,16 @@
   .bar { height:4px; background:var(--line); border-radius:2px; margin-top:6px; overflow:hidden; }
   .bar > i { display:block; height:100%; background:var(--accent); transition:width .4s; }
   .s-downloading { color:var(--accent); } .s-processing { color:var(--warn); }
+  .top { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:20px; }
+  .top h1 { margin:0; }
+  .head-opt, .head-btns { float:right; display:inline-flex; gap:6px; align-items:center;
+                          text-transform:none; letter-spacing:0; font-weight:400; font-size:13px; color:var(--text); }
+  button.danger { color:var(--accent); border-color:var(--accent); }
+  .toast { position:fixed; left:50%; bottom:16px; transform:translateX(-50%); max-width:calc(100% - 32px);
+           background:var(--text); color:var(--bg); padding:10px 14px; border-radius:8px; font-size:14px;
+           box-shadow:0 4px 18px rgba(0,0,0,.25); z-index:10; }
+  .toast[hidden] { display:none; }
+  .toast a { color:inherit; font-weight:600; }
   .kind { font-size:11px; color:var(--muted); text-transform:uppercase; letter-spacing:.05em; }
   .sub { font-weight:600; margin:16px 0 8px; }
   .modes { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:10px; }
@@ -81,7 +94,10 @@
 </head>
 <body>
 <main>
-  <h1><span class="dot"></span>YouTube Recorder</h1>
+  <header class="top">
+    <h1><span class="dot"></span>YouTube Recorder</h1>
+    {% if auth %}<form method="post" action="/logout"><button class="small">Sign out</button></form>{% endif %}
+  </header>
 
   <div class="card">
     <div class="tabs">
@@ -164,8 +180,35 @@
     </form>
   </div>
 
-  <h2>Recordings &amp; downloads</h2>
+  <h2>Recordings &amp; downloads
+    <label class="check head-opt" title="When a recording or download finishes, save it to this device automatically">
+      <input type="checkbox" id="autoDl"> Auto-download to this device</label></h2>
+  <div class="toast" id="toast" role="status" hidden></div>
   <div class="card list" id="recs"></div>
+
+  <h2>Files on server
+    <span class="head-btns">
+      <button class="small" id="cleanNow" title="Delete files older than the keep-files limit now">Clean up expired</button>
+      <button class="small danger" id="deleteAll">Delete all</button>
+    </span></h2>
+  <div class="card">
+    <div class="meta" id="usage" style="white-space:normal"></div>
+    <div class="list" id="files"></div>
+  </div>
+
+  <h2>History <button class="small" id="histClear" style="float:right">Clear history</button></h2>
+  <div class="card">
+    <div class="row" style="margin-bottom:6px">
+      <input type="text" id="histSearch" placeholder="Search title or channel" aria-label="Search history">
+      <span class="seg" id="histKind">
+        <button type="button" data-kind="" class="on">All</button>
+        <button type="button" data-kind="live">Live</button>
+        <button type="button" data-kind="download">Downloads</button>
+      </span>
+    </div>
+    <div class="list" id="hist"></div>
+    <div class="meta" id="histMore"></div>
+  </div>
 
   <h2>Watched channels <button class="small" id="checkNow" style="float:right">Check now</button></h2>
   <div class="card">
@@ -192,6 +235,8 @@
       <label>Live recording container
         <select name="container"><option>mkv</option><option>mp4</option><option>ts</option></select></label>
       <label>Cookies file (optional) <input type="text" name="cookies_file" placeholder="~/cookies.txt"></label>
+      <label>Keep files on server (days, 0 = forever)
+        <input type="number" name="retention_days" min="0" max="365"></label>
       <label class="check"><input type="checkbox" name="live_from_start"> Record from stream start</label>
     </div>
     <div style="margin-top:12px"><button>Save settings</button> <span id="saved" class="meta"></span></div>
@@ -201,7 +246,10 @@
 const $ = s => document.querySelector(s);
 const api = (path, method = "GET", body) => fetch(path, {
   method, headers: {"Content-Type": "application/json"}, body: body && JSON.stringify(body)
-}).then(r => r.json());
+}).then(r => {
+  if (r.status === 401) { location.href = "/login"; throw new Error("login required"); }
+  return r.json();
+});
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const dur = s => [Math.floor(s/3600), Math.floor(s%3600/60), s%60].map((n,i) => i ? String(n).padStart(2,"0") : n).join(":");
 const ago = t => { const s = Math.round(Date.now()/1000 - t); return s < 60 ? s+"s ago" : Math.round(s/60)+"m ago"; };
@@ -235,6 +283,15 @@ $("#recs").addEventListener("toggle", e => {
   if (id) e.target.open ? openLogs.add(id) : openLogs.delete(id);
 }, true);
 
+// From-start recordings: how far into the broadcast we are vs. the live edge.
+// YouTube itself lags the edge by a few fragments, so within ~45 s counts as caught up.
+function catchUp(r) {
+  const total = r.position + r.behind;
+  if (r.behind <= 45) return `<div class="meta s-live">● Caught up · at the live edge (${dur(r.position)} into the broadcast)</div>`;
+  return `<div class="meta s-waiting">Catching up · ${dur(r.position)} of ${dur(total)} · ${dur(r.behind)} behind live</div>
+    <div class="bar"><i style="width:${total ? (100 * r.position / total).toFixed(1) : 0}%"></i></div>`;
+}
+
 function renderRecs(recs) {
   $("#recs").innerHTML =recs.length ? recs.map(r => `
     <div>
@@ -246,6 +303,7 @@ function renderRecs(recs) {
           r.kind === "download" ? (r.progress != null ? r.progress.toFixed(0) + "%" : "") : dur(r.duration),
           esc(r.size), esc(r.speed), r.eta && ACTIVE.includes(r.status) ? "ETA " + esc(r.eta) : ""].filter(Boolean).join(" · ")}</div>
         ${r.kind === "download" && ACTIVE.includes(r.status) ? `<div class="bar"><i style="width:${r.progress || 0}%"></i></div>` : ""}
+        ${r.kind === "live" && r.position != null && ACTIVE.includes(r.status) ? catchUp(r) : ""}
         ${r.output_file ? `<div class="meta">${esc(r.output_file)}</div>` : ""}
         <details data-log="${r.id}" ${openLogs.has(r.id) ? "open" : ""}><summary class="meta">log</summary><pre>${esc(r.log_tail.join("\n"))}</pre></details>
       </div>
@@ -254,6 +312,48 @@ function renderRecs(recs) {
         : `<button class="small" onclick="removeRec('${r.id}')">Clear</button>`}
     </div>`).join("") : `<div class="empty">Nothing recorded or downloaded yet.</div>`;
 }
+
+// ---- history (persisted in config/history.json) ----
+let history = [], histKind = "", histLimit = 50, histSeen = "";
+const fmtBytes = b => b == null ? "" : b < 1048576 ? (b / 1024).toFixed(0) + " KB"
+  : b < 1073741824 ? (b / 1048576).toFixed(1) + " MB" : (b / 1073741824).toFixed(2) + " GB";
+const fmtDate = t => new Date(t * 1000).toLocaleString([], {dateStyle: "medium", timeStyle: "short"});
+const baseName = p => String(p || "").split(/[\\/]/).pop();
+async function loadHistory() { history = await api("/api/history"); renderHistory(); }
+function renderHistory() {
+  const q = $("#histSearch").value.trim().toLowerCase();
+  const rows = history.filter(h => (!histKind || h.kind === histKind) &&
+    (!q || `${h.title} ${h.channel} ${h.url}`.toLowerCase().includes(q)));
+  $("#hist").innerHTML = rows.length ? rows.slice(0, histLimit).map(h => `
+    <div>
+      <span class="badge s-${esc(h.status)}">${esc(h.status)}</span>
+      <div class="grow">
+        <div class="kind">${h.kind === "download" ? "Download" : "Live recording"}${h.label ? " · " + esc(h.label) : ""}</div>
+        <div class="title"><a href="${esc(h.url)}" target="_blank" rel="noopener" style="color:inherit">${esc(h.title || h.url)}</a></div>
+        <div class="meta">${[h.channel && h.channel !== "NA" ? esc(h.channel) : "", fmtDate(h.started_at),
+          dur(h.duration || 0), fmtBytes(h.bytes) || esc(h.size)].filter(Boolean).join(" · ")}</div>
+        ${h.output_file ? `<div class="meta" title="${esc(h.output_file)}">${h.file_exists ? "" : "(file missing) "}${esc(baseName(h.output_file))}</div>` : ""}
+        ${h.log_tail ? `<details><summary class="meta">error</summary><pre>${esc(h.log_tail.join("\n"))}</pre></details>` : ""}
+      </div>
+      ${h.file_exists ? `<a class="small btn" href="/api/history/${encodeURIComponent(h.id)}/file">Save file</a>` : ""}
+      <button class="small" onclick="removeHist('${esc(h.id)}')" title="Remove from history (keeps the file)">Remove</button>
+    </div>`).join("")
+    : `<div class="empty">${history.length ? "No matches." : "Finished recordings and downloads will be listed here."}</div>`;
+  $("#histMore").innerHTML = rows.length > histLimit
+    ? `<button class="small" onclick="histLimit += 50; renderHistory()">Show more (${rows.length - histLimit} left)</button>` : "";
+}
+window.removeHist = id => api(`/api/history/${encodeURIComponent(id)}`, "DELETE").then(loadHistory);
+$("#histSearch").addEventListener("input", renderHistory);
+document.querySelectorAll("#histKind button").forEach(b => b.onclick = () => {
+  histKind = b.dataset.kind;
+  document.querySelectorAll("#histKind button").forEach(x => x.classList.toggle("on", x === b));
+  renderHistory();
+});
+$("#histClear").onclick = () => {
+  if (confirm("Clear the whole history list? Recorded files are not deleted."))
+    api("/api/history", "DELETE").then(loadHistory);
+};
+loadHistory();
 
 function renderChans(chans) {
   $("#chans").innerHTML = chans.length ? chans.map(c => {
@@ -273,18 +373,24 @@ function renderChans(chans) {
 
 function fillSettings(s) {
   const f = $("#setForm");
-  for (const k of ["output_dir","poll_interval","quality","container","cookies_file"]) {
+  for (const k of ["output_dir","poll_interval","quality","container","cookies_file","retention_days"]) {
     if (f[k].tagName === "SELECT" && ![...f[k].options].some(o => o.value === s[k]))
       f[k].add(new Option(s[k], s[k]));
     f[k].value = s[k];
   }
   f.live_from_start.checked = s.live_from_start;
+  const locked = (s.locked || []).includes("output_dir");
+  f.output_dir.disabled = locked;
+  f.output_dir.title = locked ? "Set by the server (e.g. the Docker recordings folder)" : "";
 }
 
 async function refresh() {
   try {
     const st = await api("/api/state");
     renderRecs(st.recordings); renderChans(st.settings.channels);
+    autoDownload(st.recordings);
+    const done = st.recordings.filter(r => !ACTIVE.includes(r.status)).map(r => r.id + r.status).join();
+    if (done !== histSeen) { histSeen = done; loadHistory(); loadFiles(); }   // something just finished
     if (!settingsLoaded) {
       fillSettings(st.settings); settingsLoaded = true;
       if (st.settings.live_from_start) setLiveMode("full");
@@ -372,8 +478,95 @@ $("#checkNow").onclick = () => api("/api/check", "POST").then(() => setTimeout(r
 $("#setForm").onsubmit = e => { e.preventDefault(); const f = e.target;
   api("/api/settings", "PATCH", {
     output_dir: f.output_dir.value, poll_interval: +f.poll_interval.value, quality: f.quality.value,
-    container: f.container.value, cookies_file: f.cookies_file.value, live_from_start: f.live_from_start.checked
-  }).then(() => { $("#saved").textContent = "Saved"; setTimeout(() => $("#saved").textContent = "", 2000); }); };
+    container: f.container.value, cookies_file: f.cookies_file.value, live_from_start: f.live_from_start.checked,
+    retention_days: Math.max(0, +f.retention_days.value || 0)
+  }).then(r => {
+    if (r.error) { $("#saved").textContent = r.error; return; }
+    loadFiles(); $("#saved").textContent = "Saved"; setTimeout(() => $("#saved").textContent = "", 2000); }); };
+
+// ---- auto-download finished jobs to this device ----
+// Remembered per browser: whether it's on, and which jobs were already handled (so a reload
+// doesn't download everything again). Jobs that had already ended when the page opened are skipped.
+const prefs = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
+};
+let autoDlSeen = null;
+$("#autoDl").checked = prefs.get("ytrec.autoDownload", true);
+$("#autoDl").onchange = e => prefs.set("ytrec.autoDownload", e.target.checked);
+function toast(html) {
+  const t = $("#toast"); t.innerHTML = html; t.hidden = false;
+  clearTimeout(toast.timer); toast.timer = setTimeout(() => t.hidden = true, 8000);
+}
+function autoDownload(recs) {
+  const ended = recs.filter(r => !ACTIVE.includes(r.status));
+  if (autoDlSeen === null) {   // first load: everything that already ended counts as handled
+    autoDlSeen = new Set([...prefs.get("ytrec.autoDownloaded", []), ...ended.map(r => r.id)]);
+  }
+  for (const r of ended) {
+    if (autoDlSeen.has(r.id)) continue;
+    autoDlSeen.add(r.id);
+    if (!["finished", "stopped"].includes(r.status) || !r.output_file) continue;
+    const name = esc(baseName(r.output_file)), href = `/api/recordings/${encodeURIComponent(r.id)}/file`;
+    if (r.item) {   // playlist: many files, so point at the Files list instead
+      toast("Playlist finished. Download the files from <b>Files on server</b>."); continue;
+    }
+    if (!$("#autoDl").checked) { toast(`Finished: ${name} · <a href="${href}">Download</a>`); continue; }
+    const a = document.createElement("a");
+    a.href = href; a.download = "";
+    document.body.appendChild(a); a.click(); a.remove();
+    toast(`Downloading to this device: ${name}`);
+  }
+  prefs.set("ytrec.autoDownloaded", [...autoDlSeen].slice(-300));
+}
+
+// ---- files on the server ----
+const fmtLeft = s => s <= 0 ? "due now" : s < 3600 ? Math.ceil(s / 60) + " min"
+  : s < 86400 ? Math.round(s / 3600) + " h" : `${Math.floor(s / 86400)} d ${Math.round(s % 86400 / 3600)} h`;
+let serverFiles = [];
+async function loadFiles() {
+  let r;
+  try { r = await api("/api/files"); } catch { return; }
+  serverFiles = r.files;
+  const u = r.usage, n = r.files.length;
+  $("#usage").textContent = `${n} file${n === 1 ? "" : "s"} · ${fmtBytes(u.recordings_bytes)} used · ` +
+    `${fmtBytes(u.disk_free)} free of ${fmtBytes(u.disk_total)} · ` +
+    (u.retention_days > 0 ? `files are deleted after ${u.retention_days} day${u.retention_days === 1 ? "" : "s"}`
+                          : "automatic cleanup is off");
+  const now = Date.now() / 1000;
+  $("#files").innerHTML = n ? r.files.map((f, i) => `
+    <div>
+      <div class="grow">
+        <div class="title" title="${esc(f.path)}">${esc(f.name)}</div>
+        <div class="meta">${[f.folder && esc(f.folder), fmtBytes(f.bytes), fmtDate(f.modified),
+          f.busy ? "in progress" : f.expires ? "deletes in " + fmtLeft(f.expires - now) : "kept"].filter(Boolean).join(" · ")}</div>
+      </div>
+      ${f.busy ? "" : `<a class="small btn" href="/api/files/download?path=${encodeURIComponent(f.path)}">Download</a>
+      <button class="small" onclick="deleteFile(${i})">Delete</button>`}
+    </div>`).join("") : `<div class="empty">No files on the server.</div>`;
+}
+window.deleteFile = i => {
+  const path = serverFiles[i] && serverFiles[i].path;
+  if (!path || !confirm(`Delete this file from the server?\n\n${path}`)) return;
+  api("/api/files?path=" + encodeURIComponent(path), "DELETE").then(r => {
+    if (r.error) alert(r.error);
+    loadFiles(); loadHistory();
+  });
+};
+$("#cleanNow").onclick = () => api("/api/files/cleanup", "POST").then(r => {
+  toast(r.skipped ? "Automatic cleanup is off (keep files = 0)." :
+    `Cleaned up ${r.deleted} file${r.deleted === 1 ? "" : "s"}, freed ${fmtBytes(r.freed)}.`);
+  loadFiles(); loadHistory();
+});
+$("#deleteAll").onclick = () => {
+  if (!confirm("Delete ALL files on the server? Recordings that are still running are kept. This cannot be undone.")) return;
+  api("/api/files/delete-all", "POST").then(r => {
+    toast(`Deleted ${r.deleted} file${r.deleted === 1 ? "" : "s"}, freed ${fmtBytes(r.freed)}` +
+          (r.kept_busy ? ` (${r.kept_busy} in use kept)` : "") + ".");
+    loadFiles(); loadHistory();
+  });
+};
+loadFiles(); setInterval(loadFiles, 15000);
 
 refresh(); setInterval(refresh, 2000);
 </script>

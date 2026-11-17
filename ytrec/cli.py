@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 
 from .config import DEFAULT_PATH, ConfigStore
+from .history import HistoryStore
 from .monitor import Monitor, check_live, live_url_for
 from .recorder import AUDIO_FORMATS, VIDEO_FORMATS, DownloadOptions, LiveOptions, RecordingManager
 
@@ -109,7 +110,9 @@ def main(argv=None) -> None:
     store = ConfigStore(a.config)
     if a.output_dir:
         store.settings.output_dir = a.output_dir
-    manager = RecordingManager(lambda: store.settings)
+        store.locked.add("output_dir")   # e.g. Docker's /recordings mount: can't be changed from the dashboard
+    history = HistoryStore(Path(a.config).parent / "history.json")
+    manager = RecordingManager(lambda: store.settings, on_finished=history.add)
     monitor = Monitor(store, manager)
 
     if a.cmd == "add":
@@ -154,21 +157,27 @@ def main(argv=None) -> None:
         monitor.start()
         _follow(manager, monitor)
     elif a.cmd == "serve":
+        from waitress import serve
+
+        from .storage import Storage
         from .web import create_app
+        storage = Storage(lambda: store.settings, manager)
+        app = create_app(store, manager, monitor, history, storage)
         monitor.start()
-        app = create_app(store, manager, monitor)
-        print(f"ytrec dashboard: http://{a.host}:{a.port}  (recordings → {store.settings.output_dir})")
+        storage.start()
+        print(f"ytrec dashboard: http://{a.host}:{a.port}  (recordings → {store.settings.output_dir}, "
+              f"kept {store.settings.retention_days or 'forever'} day(s))")
         try:
-            app.run(host=a.host, port=a.port, threaded=True)
+            # production WSGI server; enough threads for long file downloads + dashboard polling
+            serve(app, host=a.host, port=a.port, threads=16, channel_timeout=300, ident="ytrec")
         finally:
+            storage.stop()
             monitor.stop()
             manager.stop_all()
-            for r in manager.list():
-                if r._proc:
-                    try:
-                        r._proc.wait(timeout=25)
-                    except Exception:
-                        pass
+            # let each job finalise its file and write its history entry before exiting
+            deadline = time.time() + 25
+            while time.time() < deadline and any(r._proc and not r._done for r in manager.list()):
+                time.sleep(0.2)
 
 
 if __name__ == "__main__":

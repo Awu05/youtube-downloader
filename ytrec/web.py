@@ -2,12 +2,20 @@
 from __future__ import annotations
 
 from dataclasses import asdict
+from pathlib import Path
 
-from flask import Flask, abort, jsonify, render_template, request
+from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 from .monitor import Monitor, live_url_for, probe
 from .recorder import AUDIO_FORMATS, VIDEO_FORMATS, DownloadOptions, LiveOptions, RecordingManager
 from .config import ConfigStore
+from .history import HistoryStore
+from .storage import Storage
+from .auth import init_auth
+
+# the red recording dot, used as the browser tab icon
+FAVICON = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
+           '<circle cx="16" cy="16" r="12" fill="#d8322b"/></svg>')
 
 
 def _live_url(url: str) -> str:
@@ -15,16 +23,34 @@ def _live_url(url: str) -> str:
     return live_url_for(url) if url.startswith("@") or "youtube.com/@" in url else url
 
 
-def create_app(store: ConfigStore, manager: RecordingManager, monitor: Monitor) -> Flask:
+def create_app(store: ConfigStore, manager: RecordingManager, monitor: Monitor,
+               history: HistoryStore, storage: Storage) -> Flask:
     app = Flask(__name__)
+    init_auth(app, store.path.parent)
+
+    def send_download(f: Path):
+        """Serve a recordings file as a download (supports resume / range requests)."""
+        if not f or not f.is_file() or not f.resolve().is_relative_to(storage.root):
+            abort(404)
+        return send_file(f, as_attachment=True, download_name=f.name, conditional=True, max_age=0)
 
     @app.get("/")
     def index():
-        return render_template("index.html")
+        return render_template("index.html", auth=app.config["AUTH_ENABLED"])
+
+    @app.get("/healthz")
+    def healthz():
+        return jsonify(ok=True)
+
+    @app.get("/favicon.svg")
+    @app.get("/favicon.ico")
+    def favicon():
+        return Response(FAVICON, mimetype="image/svg+xml", headers={"Cache-Control": "public, max-age=86400"})
 
     @app.get("/api/state")
     def state():
         s = asdict(store.settings)
+        s["locked"] = sorted(store.locked)
         for ch in s["channels"]:
             ch["status"] = monitor.status.get(ch["url"], {})
         return jsonify(settings=s, recordings=[r.to_dict() for r in manager.list()])
@@ -78,6 +104,36 @@ def create_app(store: ConfigStore, manager: RecordingManager, monitor: Monitor) 
     def remove(rid):
         return jsonify(ok=manager.remove(rid))
 
+    @app.get("/api/recordings/<rid>/file")
+    def recording_file(rid):
+        rec = manager.get(rid)
+        if not rec or not rec.output_file:
+            abort(404)
+        return send_download(Path(rec.output_file))
+
+    # -- files on the server ----------------------------------------------------
+    @app.get("/api/files")
+    def files_list():
+        return jsonify(storage.snapshot())
+
+    @app.get("/api/files/download")
+    def files_download():
+        return send_download(storage.resolve(request.args.get("path", "")))
+
+    @app.delete("/api/files")
+    def files_delete():
+        ok, err = storage.delete(request.args.get("path", ""))
+        return (jsonify(ok=True), 200) if ok else (jsonify(error=err), 400)
+
+    @app.post("/api/files/cleanup")
+    def files_cleanup():
+        storage.last_cleanup = storage.cleanup()
+        return jsonify(storage.last_cleanup)
+
+    @app.post("/api/files/delete-all")
+    def files_delete_all():
+        return jsonify(storage.delete_all())
+
     @app.post("/api/channels")
     def add_channel():
         data = request.json or {}
@@ -102,9 +158,32 @@ def create_app(store: ConfigStore, manager: RecordingManager, monitor: Monitor) 
         monitor.check_now()
         return jsonify(ok=True)
 
+    @app.get("/api/history")
+    def history_list():
+        return jsonify(history.list())
+
+    @app.delete("/api/history/<hid>")
+    def history_remove(hid):
+        return jsonify(ok=history.remove(hid))
+
+    @app.delete("/api/history")
+    def history_clear():
+        history.clear()
+        return jsonify(ok=True)
+
+    @app.get("/api/history/<hid>/file")
+    def history_file(hid):
+        entry = history.get(hid)
+        if not entry or not entry.get("output_file"):
+            abort(404)
+        return send_download(Path(entry["output_file"]))
+
     @app.patch("/api/settings")
     def settings():
-        store.update(**(request.json or {}))
+        try:
+            store.update(**(request.json or {}))
+        except (ValueError, TypeError) as e:
+            return jsonify(error=str(e)), 400
         return jsonify(asdict(store.settings))
 
     return app

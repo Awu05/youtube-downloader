@@ -20,26 +20,42 @@ Keep yt-dlp up to date. YouTube changes often:
 pip install -U yt-dlp
 ```
 
-## Docker
+## Run it on a home server (Docker)
 
 ```bash
-docker compose up -d --build     # dashboard at http://localhost:8765
+git clone <this repo> && cd yt-live-recorder
+cp .env.example .env             # then set YTREC_PASSWORD (and TZ, paths) in .env
+docker compose up -d --build     # dashboard at http://<server-ip>:8765
 docker compose logs -f           # follow logs
 docker compose down              # stop (in-progress recordings are finalised)
 ```
 
-Files are saved straight to your computer through bind mounts next to
-`docker-compose.yml`:
+- **Login**: the dashboard asks for `YTREC_PASSWORD`. Sessions last 30 days; use *Sign out* to end one.
+- **Auto-download**: when a recording or download finishes, an open dashboard tab saves the file to
+  that device (toggle *Auto-download to this device*, remembered per browser). Playlists are listed
+  under *Files on server* instead.
+- **Files on server**: every file with its size and when it will be deleted, plus *Download* and
+  *Delete* buttons, *Clean up expired* and *Delete all*. Files of a recording that is still running
+  are never deleted.
+- **Automatic cleanup**: the recordings folder is a cache. Any file older than *Keep files on server*
+  (Settings, default 3 days, 0 = forever) is deleted, checked every 30 minutes.
 
-| On your computer | In the container | Contents                                            |
-|------------------|------------------|-----------------------------------------------------|
-| `./recordings`   | `/recordings`    | live recordings + downloads                         |
-| `./config`       | `/config`        | `config.json` (settings, watch list), `cookies.txt` |
+| `.env` setting         | Default        | What it does                                              |
+|------------------------|----------------|-----------------------------------------------------------|
+| `YTREC_PASSWORD`       | (required)     | dashboard password                                        |
+| `YTREC_PORT`           | `8765`         | port on the server                                        |
+| `RECORDINGS_DIR`       | `./recordings` | where recordings/downloads are kept (until cleaned up)    |
+| `CONFIG_DIR`           | `./config`     | `config.json`, `history.json`, login secret, `cookies.txt` |
+| `TZ`                   | `UTC`          | time zone for timestamps, e.g. `America/New_York`         |
+| `YTREC_SECURE_COOKIES` | `0`            | set to `1` when serving over HTTPS                        |
 
-To save somewhere else, change the left side of the volume, e.g.
-`D:/Videos/ytrec:/recordings`. The output folder is fixed to `/recordings`
-inside the container, so leave the Output folder setting alone. For cookies, put
-`cookies.txt` in `./config` and set the cookies file to `/config/cookies.txt`.
+The output folder is fixed to `/recordings` inside the container, so leave the Output folder
+setting alone. For cookies, put `cookies.txt` in the config folder and set the cookies file to
+`/config/cookies.txt`.
+
+**Reaching it from outside your home**: don't forward the port on your router. Use a VPN such as
+Tailscale or WireGuard, or a reverse proxy with HTTPS (Caddy, nginx, Cloudflare Tunnel) and set
+`YTREC_SECURE_COOKIES=1`.
 
 To use the CLI against the container: `docker compose exec ytrec ytrec --config /config/config.json -o /recordings list`.
 To update yt-dlp, rebuild with `docker compose build --no-cache && docker compose up -d`.
@@ -47,7 +63,7 @@ To update yt-dlp, rebuild with `docker compose build --no-cache && docker compos
 ## Web dashboard
 
 ```bash
-ytrec serve            # http://127.0.0.1:8765
+YTREC_PASSWORD=secret ytrec serve   # http://127.0.0.1:8765 (no login if YTREC_PASSWORD is unset)
 ```
 
 - **Record live**: paste a live URL (or `@handle`), optionally **Check stream** to preview it, then pick a mode:

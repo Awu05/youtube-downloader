@@ -7,7 +7,7 @@ name = "ytrec"
 version = "0.1.0"
 description = "Record YouTube live streams — on demand or automatically when a channel goes live."
 requires-python = ">=3.10"
-dependencies = ["yt-dlp>=2024.1.0", "flask>=3.0"]
+dependencies = ["yt-dlp>=2024.1.0", "flask>=3.0", "waitress>=3.0"]
 
 [project.scripts]
 ytrec = "ytrec.cli:main"

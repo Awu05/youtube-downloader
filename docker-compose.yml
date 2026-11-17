@@ -1,3 +1,4 @@
+# Settings come from a .env file next to this one (copy .env.example to .env and edit it).
 services:
   ytrec:
     build: .
@@ -5,12 +6,25 @@ services:
     container_name: ytrec
     restart: unless-stopped
     ports:
-      - "127.0.0.1:8765:8765"   # dashboard at http://localhost:8765 (local machine only)
+      # Reachable from other devices on your network at http://<server-ip>:8765
+      - "${YTREC_PORT:-8765}:8765"
+    environment:
+      # Login password for the dashboard (required)
+      YTREC_PASSWORD: ${YTREC_PASSWORD:?Set YTREC_PASSWORD in .env (see .env.example)}
+      # Set to 1 if you serve the dashboard over HTTPS (reverse proxy), so the login cookie is HTTPS-only
+      YTREC_SECURE_COOKIES: ${YTREC_SECURE_COOKIES:-0}
+      # Time zone used for timestamps in file names
+      TZ: ${TZ:-UTC}
     volumes:
-      # Everything you record/download lands in ./recordings on your computer
-      - ./recordings:/recordings
-      # Settings + watch list (config.json) and cookies.txt live in ./config
-      - ./config:/config
+      # Recordings/downloads. The app deletes files older than "Keep files on server" (default 3 days)
+      - ${RECORDINGS_DIR:-./recordings}:/recordings
+      # Settings, watch list, history, login secret, cookies.txt
+      - ${CONFIG_DIR:-./config}:/config
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/healthz', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
     # Send Ctrl+C-style SIGINT so in-progress recordings are finalised cleanly
     stop_signal: SIGINT
     stop_grace_period: 30s
