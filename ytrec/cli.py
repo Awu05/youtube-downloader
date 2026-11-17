@@ -1,0 +1,161 @@
+"""Command line entry point: `ytrec serve | record | watch | add | list`."""
+from __future__ import annotations
+
+import argparse
+import logging
+import shutil
+import signal
+import sys
+import time
+from pathlib import Path
+
+from .config import DEFAULT_PATH, ConfigStore
+from .monitor import Monitor, check_live, live_url_for
+from .recorder import AUDIO_FORMATS, VIDEO_FORMATS, DownloadOptions, RecordingManager
+
+
+def _fmt(sec: int) -> str:
+    h, rem = divmod(sec, 3600)
+    return f"{h:d}:{rem // 60:02d}:{rem % 60:02d}"
+
+
+def _follow(manager: RecordingManager, monitor: Monitor | None = None) -> None:
+    """Print a status line until Ctrl+C (then stop recordings cleanly)."""
+    stopping = False
+
+    def on_sigint(*_):
+        nonlocal stopping
+        if stopping:
+            sys.exit(1)
+        stopping = True
+        print("\nStopping — finalising files (Ctrl+C again to force)…")
+        if monitor:
+            monitor.stop()
+        manager.stop_all()
+
+    signal.signal(signal.SIGINT, on_sigint)
+    last = ""
+    while True:
+        recs = manager.list()
+        active = [r for r in recs if r.active]
+        if stopping and not active:
+            break
+        if not monitor and recs and not active:
+            break
+        parts = [f"[{r.status}] {r.title[:40] or r.url} "
+                 + (f"{r.progress or 0:.0f}% {r.item} {r.speed} ETA {r.eta}" if r.kind == "download"
+                    else f"{_fmt(r.to_dict()['duration'])} {r.size}")
+                 for r in active]
+        line = " | ".join(parts) or ("watching… no channel live" if monitor else "starting…")
+        if line != last:
+            print("\r" + line.ljust(len(last)), end="", flush=True)
+            last = line
+        time.sleep(1)
+    print()
+    for r in manager.list():
+        print(f"{r.status:9} {r.output_file or r.url}")
+        if r.status == "failed":
+            print("   " + "\n   ".join(list(r.log)[-5:]))
+
+
+def main(argv=None) -> None:
+    p = argparse.ArgumentParser(prog="ytrec", description="Record YouTube live streams and download videos/audio.")
+    p.add_argument("--config", type=Path, default=DEFAULT_PATH, help="config file path")
+    p.add_argument("-o", "--output-dir", help="override output directory")
+    p.add_argument("-v", "--verbose", action="store_true")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    sp = sub.add_parser("serve", help="run web dashboard + channel monitor")
+    sp.add_argument("--host", default="127.0.0.1")
+    sp.add_argument("--port", type=int, default=8765)
+
+    rp = sub.add_parser("record", help="record one stream now (waits if scheduled)")
+    rp.add_argument("url", help="video URL, or channel/@handle (records its current live)")
+    rp.add_argument("--from-start", action="store_true", help="include the DVR buffer from the start")
+
+    dl = sub.add_parser("download", help="download regular videos/playlists as video or audio")
+    dl.add_argument("urls", nargs="+", help="one or more video or playlist URLs")
+    dl.add_argument("-a", "--audio", action="store_true", help="audio only")
+    dl.add_argument("-f", "--format", help=f"video: {'/'.join(VIDEO_FORMATS)} (default mp4); "
+                                           f"audio: {'/'.join(AUDIO_FORMATS)} (default mp3)")
+    dl.add_argument("-q", "--quality", type=int, default=0, metavar="HEIGHT",
+                    help="max video height, e.g. 1080 or 720 (default: best)")
+    dl.add_argument("--bitrate", default="0", help="audio quality: 0 (best VBR) … 10, or e.g. 192K")
+    dl.add_argument("-p", "--playlist", action="store_true", help="download the whole playlist")
+    dl.add_argument("--subs", action="store_true", help="embed English subtitles (video)")
+
+    sub.add_parser("watch", help="monitor saved channels in the terminal and auto-record")
+    ap = sub.add_parser("add", help="add a channel to the watch list")
+    ap.add_argument("url")
+    ap.add_argument("--name", default="")
+    dp = sub.add_parser("remove", help="remove a channel from the watch list")
+    dp.add_argument("url")
+    sub.add_parser("list", help="show watched channels and whether they're live")
+
+    a = p.parse_args(argv)
+    logging.basicConfig(level=logging.DEBUG if a.verbose else logging.INFO,
+                        format="%(asctime)s %(name)s: %(message)s")
+
+    if not shutil.which("ffmpeg"):
+        print("warning: ffmpeg not found on PATH — recording live streams requires it.", file=sys.stderr)
+
+    store = ConfigStore(a.config)
+    if a.output_dir:
+        store.settings.output_dir = a.output_dir
+    manager = RecordingManager(lambda: store.settings)
+    monitor = Monitor(store, manager)
+
+    if a.cmd == "add":
+        ch = store.add_channel(a.url, a.name)
+        print(f"watching {ch.name} ({ch.url})")
+    elif a.cmd == "remove":
+        print("removed" if store.remove_channel(a.url) else "not found")
+    elif a.cmd == "list":
+        if not store.settings.channels:
+            print("no channels — add one with: ytrec add https://www.youtube.com/@handle")
+        for ch in store.settings.channels:
+            info = check_live(live_url_for(ch.url), store.settings.cookies_file)
+            state = f"LIVE: {info['title']}" if info else "offline"
+            print(f"{'*' if ch.enabled else ' '} {ch.name:25} {state}")
+    elif a.cmd == "record":
+        if a.from_start:
+            store.settings.live_from_start = True
+        manager.start(live_url_for(a.url) if "youtube.com/@" in a.url or a.url.startswith("@") else a.url)
+        _follow(manager)
+    elif a.cmd == "download":
+        mode = "audio" if a.audio else "video"
+        opts = DownloadOptions(mode=mode, format=a.format or ("mp3" if a.audio else "mp4"),
+                               max_height=a.quality, audio_quality=a.bitrate,
+                               playlist=a.playlist, subtitles=a.subs)
+        try:
+            opts.validate()
+        except ValueError as e:
+            sys.exit(str(e))
+        for u in a.urls:
+            manager.download(u, opts)
+        _follow(manager)
+    elif a.cmd == "watch":
+        if not store.settings.channels:
+            sys.exit("no channels to watch — add one with: ytrec add <channel url>")
+        monitor.start()
+        _follow(manager, monitor)
+    elif a.cmd == "serve":
+        from .web import create_app
+        monitor.start()
+        app = create_app(store, manager, monitor)
+        print(f"ytrec dashboard: http://{a.host}:{a.port}  (recordings → {store.settings.output_dir})")
+        try:
+            app.run(host=a.host, port=a.port, threaded=True)
+        finally:
+            monitor.stop()
+            manager.stop_all()
+            for r in manager.list():
+                if r._proc:
+                    try:
+                        r._proc.wait(timeout=25)
+                    except Exception:
+                        pass
+
+
+if __name__ == "__main__":
+    main()

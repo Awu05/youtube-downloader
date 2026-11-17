@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Live Recorder</title>
+<style>
+  :root { --bg:#f6f6f4; --card:#fff; --text:#1c1c1a; --muted:#6b6b66; --line:#e3e3de;
+          --accent:#d8322b; --ok:#2f8f4e; --warn:#b7791f; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#141413; --card:#1e1e1c; --text:#ecebe6; --muted:#9a9a93; --line:#2e2e2b; }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text);
+         font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif; }
+  main { max-width:960px; margin:0 auto; padding:24px 16px 60px; }
+  h1 { font-size:22px; margin:0 0 20px; display:flex; align-items:center; gap:10px; }
+  h1 .dot { width:12px; height:12px; border-radius:50%; background:var(--accent); }
+  h2 { font-size:13px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); margin:28px 0 10px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 16px; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; }
+  input[type=text], input[type=number], select { flex:1; min-width:0; padding:9px 11px; border-radius:7px;
+         border:1px solid var(--line); background:var(--bg); color:var(--text); font:inherit; }
+  button { padding:9px 14px; border-radius:7px; border:1px solid var(--line); background:var(--card);
+         color:var(--text); font:inherit; cursor:pointer; white-space:nowrap; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  button.small { padding:4px 10px; font-size:13px; }
+  .list > div { display:flex; align-items:center; gap:12px; padding:10px 0; border-top:1px solid var(--line); }
+  .list > div:first-child { border-top:0; }
+  .grow { flex:1; min-width:0; }
+  .title { font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .meta { color:var(--muted); font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .badge { font-size:12px; font-weight:600; padding:2px 8px; border-radius:99px; border:1px solid currentColor; }
+  .s-recording,.s-live { color:var(--accent); } .s-finished { color:var(--ok); }
+  .s-waiting,.s-starting { color:var(--warn); } .s-failed { color:var(--accent); }
+  .s-stopped,.s-offline { color:var(--muted); }
+  .empty { color:var(--muted); padding:6px 0; }
+  details pre { font-size:12px; white-space:pre-wrap; word-break:break-all; color:var(--muted); margin:6px 0 0; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:12px; }
+  label { font-size:13px; color:var(--muted); display:flex; flex-direction:column; gap:4px; }
+  label.check { flex-direction:row; align-items:center; gap:8px; color:var(--text); }
+  .tabs { display:flex; gap:4px; margin-bottom:12px; }
+  .tabs button { border:0; background:transparent; color:var(--muted); font-weight:600; padding:6px 12px; }
+  .tabs button.on { background:var(--bg); color:var(--text); }
+  .pane[hidden] { display:none; }
+  .opts { display:flex; flex-wrap:wrap; gap:14px; align-items:center; margin-top:10px; font-size:14px; }
+  .opts select { flex:0 1 auto; padding:6px 9px; }
+  .seg { display:inline-flex; border:1px solid var(--line); border-radius:7px; overflow:hidden; }
+  .seg button { border:0; border-radius:0; padding:6px 12px; }
+  .seg button.on { background:var(--text); color:var(--bg); }
+  .bar { height:4px; background:var(--line); border-radius:2px; margin-top:6px; overflow:hidden; }
+  .bar > i { display:block; height:100%; background:var(--accent); transition:width .4s; }
+  .s-downloading { color:var(--accent); } .s-processing { color:var(--warn); }
+  .kind { font-size:11px; color:var(--muted); text-transform:uppercase; letter-spacing:.05em; }
+</style>
+</head>
+<body>
+<main>
+  <h1><span class="dot"></span>YouTube Recorder</h1>
+
+  <div class="card">
+    <div class="tabs">
+      <button type="button" data-tab="live" class="on">Record live</button>
+      <button type="button" data-tab="dl">Download video / audio</button>
+    </div>
+    <form class="row pane" id="recForm" data-pane="live">
+      <input type="text" id="recUrl" placeholder="Paste a YouTube live URL (or @handle) to record now">
+      <button class="primary">Record</button>
+    </form>
+    <form class="pane" id="dlForm" data-pane="dl" hidden>
+      <div class="row">
+        <input type="text" id="dlUrl" placeholder="Paste a YouTube video or playlist URL">
+        <button class="primary">Download</button>
+      </div>
+      <div class="opts">
+        <span class="seg" id="dlMode">
+          <button type="button" data-mode="video" class="on">Video</button>
+          <button type="button" data-mode="audio">Audio only</button>
+        </span>
+        <select id="dlFormat"></select>
+        <select id="dlQuality"></select>
+        <label class="check"><input type="checkbox" id="dlPlaylist"> Whole playlist</label>
+        <label class="check" id="dlSubsWrap"><input type="checkbox" id="dlSubs"> Subtitles</label>
+      </div>
+      <div class="meta" id="dlErr" style="color:var(--accent)"></div>
+    </form>
+  </div>
+
+  <h2>Recordings &amp; downloads</h2>
+  <div class="card list" id="recs"></div>
+
+  <h2>Watched channels <button class="small" id="checkNow" style="float:right">Check now</button></h2>
+  <div class="card">
+    <form class="row" id="chForm" style="margin-bottom:6px">
+      <input type="text" id="chUrl" placeholder="https://www.youtube.com/@channel">
+      <button>Add</button>
+    </form>
+    <div class="list" id="chans"></div>
+  </div>
+
+  <h2>Settings</h2>
+  <form class="card" id="setForm">
+    <div class="grid">
+      <label>Output folder <input type="text" name="output_dir"></label>
+      <label>Check every (seconds) <input type="number" name="poll_interval" min="15"></label>
+      <label>Live recording quality
+        <select name="quality">
+          <option value="best">Best available</option>
+          <option value="bv*[height<=1080]+ba/b[height<=1080]">Up to 1080p</option>
+          <option value="bv*[height<=720]+ba/b[height<=720]">Up to 720p</option>
+          <option value="bv*[height<=480]+ba/b[height<=480]">Up to 480p</option>
+          <option value="ba">Audio only</option>
+        </select></label>
+      <label>Live recording container
+        <select name="container"><option>mkv</option><option>mp4</option><option>ts</option></select></label>
+      <label>Cookies file (optional) <input type="text" name="cookies_file" placeholder="~/cookies.txt"></label>
+      <label class="check"><input type="checkbox" name="live_from_start"> Record from stream start</label>
+    </div>
+    <div style="margin-top:12px"><button>Save settings</button> <span id="saved" class="meta"></span></div>
+  </form>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+const api = (path, method = "GET", body) => fetch(path, {
+  method, headers: {"Content-Type": "application/json"}, body: body && JSON.stringify(body)
+}).then(r => r.json());
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const dur = s => [Math.floor(s/3600), Math.floor(s%3600/60), s%60].map((n,i) => i ? String(n).padStart(2,"0") : n).join(":");
+const ago = t => { const s = Math.round(Date.now()/1000 - t); return s < 60 ? s+"s ago" : Math.round(s/60)+"m ago"; };
+let settingsLoaded = false;
+const ACTIVE = ["starting","waiting","recording","downloading","processing"];
+const DL = {
+  video: { formats: ["mp4","mkv","webm"], quality: [["0","Best quality"],["2160","Up to 4K"],["1440","Up to 1440p"],
+           ["1080","Up to 1080p"],["720","Up to 720p"],["480","Up to 480p"],["360","Up to 360p"]] },
+  audio: { formats: ["mp3","m4a","opus","flac","wav"], quality: [["0","Best quality"],["320K","320 kbps"],
+           ["192K","192 kbps"],["128K","128 kbps"]] },
+};
+let dlMode = "video";
+function setDlMode(mode) {
+  dlMode = mode;
+  document.querySelectorAll("#dlMode button").forEach(b => b.classList.toggle("on", b.dataset.mode === mode));
+  $("#dlFormat").innerHTML = DL[mode].formats.map(f => `<option value="${f}">${f.toUpperCase()}</option>`).join("");
+  $("#dlQuality").innerHTML = DL[mode].quality.map(([v, l]) => `<option value="${v}">${l}</option>`).join("");
+  $("#dlSubsWrap").hidden = mode === "audio";
+}
+document.querySelectorAll("#dlMode button").forEach(b => b.onclick = () => setDlMode(b.dataset.mode));
+setDlMode("video");
+document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => {
+  document.querySelectorAll(".tabs button").forEach(x => x.classList.toggle("on", x === b));
+  document.querySelectorAll(".pane").forEach(p => p.hidden = p.dataset.pane !== b.dataset.tab);
+});
+
+function renderRecs(recs) {
+  $("#recs").innerHTML = recs.length ? recs.map(r => `
+    <div>
+      <span class="badge s-${r.status}">${r.status}</span>
+      <div class="grow">
+        <div class="kind">${r.kind === "download" ? "Download · " + esc(r.label) : "Live recording"}${r.item ? " · item " + esc(r.item) : ""}</div>
+        <div class="title">${esc(r.title || r.url)}</div>
+        <div class="meta">${[r.channel && r.channel !== "NA" ? esc(r.channel) : "",
+          r.kind === "download" ? (r.progress != null ? r.progress.toFixed(0) + "%" : "") : dur(r.duration),
+          esc(r.size), esc(r.speed), r.eta && ACTIVE.includes(r.status) ? "ETA " + esc(r.eta) : ""].filter(Boolean).join(" · ")}</div>
+        ${r.kind === "download" && ACTIVE.includes(r.status) ? `<div class="bar"><i style="width:${r.progress || 0}%"></i></div>` : ""}
+        ${r.output_file ? `<div class="meta">${esc(r.output_file)}</div>` : ""}
+        <details><summary class="meta">log</summary><pre>${esc(r.log_tail.join("\n"))}</pre></details>
+      </div>
+      ${ACTIVE.includes(r.status)
+        ? `<button class="small" onclick="stopRec('${r.id}')">${r.kind === "download" ? "Cancel" : "Stop"}</button>`
+        : `<button class="small" onclick="removeRec('${r.id}')">Clear</button>`}
+    </div>`).join("") : `<div class="empty">Nothing recorded or downloaded yet.</div>`;
+}
+
+function renderChans(chans) {
+  $("#chans").innerHTML = chans.length ? chans.map(c => {
+    const st = c.status || {}, live = st.live;
+    return `<div>
+      <span class="badge ${live ? "s-live" : "s-offline"}">${live ? "LIVE" : st.last_check ? "offline" : "…"}</span>
+      <div class="grow">
+        <div class="title">${esc(c.name)}</div>
+        <div class="meta">${live ? esc(st.title) + " · " : ""}${st.last_check ? "checked " + ago(st.last_check) : "not checked yet"}</div>
+      </div>
+      <label class="check"><input type="checkbox" ${c.enabled ? "checked" : ""}
+        onchange="toggleCh('${esc(c.url)}', this.checked)"> auto</label>
+      <button class="small" onclick="removeCh('${esc(c.url)}')">Remove</button>
+    </div>`;
+  }).join("") : `<div class="empty">Add a channel and it will be recorded automatically whenever it goes live.</div>`;
+}
+
+function fillSettings(s) {
+  const f = $("#setForm");
+  for (const k of ["output_dir","poll_interval","quality","container","cookies_file"]) {
+    if (f[k].tagName === "SELECT" && ![...f[k].options].some(o => o.value === s[k]))
+      f[k].add(new Option(s[k], s[k]));
+    f[k].value = s[k];
+  }
+  f.live_from_start.checked = s.live_from_start;
+}
+
+async function refresh() {
+  try {
+    const st = await api("/api/state");
+    renderRecs(st.recordings); renderChans(st.settings.channels);
+    if (!settingsLoaded) { fillSettings(st.settings); settingsLoaded = true; }
+  } catch (e) { /* server restarting */ }
+}
+
+window.stopRec = id => api(`/api/recordings/${id}/stop`, "POST").then(refresh);
+window.removeRec = id => api(`/api/recordings/${id}`, "DELETE").then(refresh);
+window.toggleCh = (url, enabled) => api("/api/channels", "PATCH", {url, enabled}).then(refresh);
+window.removeCh = url => api("/api/channels?url=" + encodeURIComponent(url), "DELETE").then(refresh);
+
+$("#recForm").onsubmit = e => { e.preventDefault(); const url = $("#recUrl").value.trim();
+  if (url) api("/api/record", "POST", {url}).then(() => { $("#recUrl").value = ""; refresh(); }); };
+$("#dlForm").onsubmit = e => { e.preventDefault(); const url = $("#dlUrl").value.trim(); if (!url) return;
+  const q = $("#dlQuality").value, body = { url, mode: dlMode, format: $("#dlFormat").value,
+    playlist: $("#dlPlaylist").checked, subtitles: dlMode === "video" && $("#dlSubs").checked };
+  if (dlMode === "video") body.max_height = +q; else body.audio_quality = q;
+  api("/api/download", "POST", body).then(r => {
+    $("#dlErr").textContent = r.error || "";
+    if (!r.error) { $("#dlUrl").value = ""; refresh(); }
+  });
+};
+$("#chForm").onsubmit = e => { e.preventDefault(); const url = $("#chUrl").value.trim();
+  if (url) api("/api/channels", "POST", {url}).then(() => { $("#chUrl").value = ""; refresh(); }); };
+$("#checkNow").onclick = () => api("/api/check", "POST").then(() => setTimeout(refresh, 3000));
+$("#setForm").onsubmit = e => { e.preventDefault(); const f = e.target;
+  api("/api/settings", "PATCH", {
+    output_dir: f.output_dir.value, poll_interval: +f.poll_interval.value, quality: f.quality.value,
+    container: f.container.value, cookies_file: f.cookies_file.value, live_from_start: f.live_from_start.checked
+  }).then(() => { $("#saved").textContent = "Saved"; setTimeout(() => $("#saved").textContent = "", 2000); }); };
+
+refresh(); setInterval(refresh, 2000);
+</script>
+</body>
+</html>

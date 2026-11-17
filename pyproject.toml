@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ytrec"
+version = "0.1.0"
+description = "Record YouTube live streams — on demand or automatically when a channel goes live."
+requires-python = ">=3.10"
+dependencies = ["yt-dlp>=2024.1.0", "flask>=3.0"]
+
+[project.scripts]
+ytrec = "ytrec.cli:main"
+
+[tool.setuptools]
+packages = ["ytrec"]
+
+[tool.setuptools.package-data]
+ytrec = ["templates/*.html"]
