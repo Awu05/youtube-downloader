@@ -1,0 +1,16 @@
+services:
+  ytrec:
+    build: .
+    image: ytrec:latest
+    container_name: ytrec
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8765:8765"   # dashboard at http://localhost:8765 (local machine only)
+    volumes:
+      # Everything you record/download lands in ./recordings on your computer
+      - ./recordings:/recordings
+      # Settings + watch list (config.json) and cookies.txt live in ./config
+      - ./config:/config
+    # Send Ctrl+C-style SIGINT so in-progress recordings are finalised cleanly
+    stop_signal: SIGINT
+    stop_grace_period: 30s

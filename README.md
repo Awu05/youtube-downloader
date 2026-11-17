@@ -20,13 +20,42 @@ Keep yt-dlp up to date. YouTube changes often:
 pip install -U yt-dlp
 ```
 
+## Docker
+
+```bash
+docker compose up -d --build     # dashboard at http://localhost:8765
+docker compose logs -f           # follow logs
+docker compose down              # stop (in-progress recordings are finalised)
+```
+
+Files are saved straight to your computer through bind mounts next to
+`docker-compose.yml`:
+
+| On your computer | In the container | Contents                                            |
+|------------------|------------------|-----------------------------------------------------|
+| `./recordings`   | `/recordings`    | live recordings + downloads                         |
+| `./config`       | `/config`        | `config.json` (settings, watch list), `cookies.txt` |
+
+To save somewhere else, change the left side of the volume, e.g.
+`D:/Videos/ytrec:/recordings`. The output folder is fixed to `/recordings`
+inside the container, so leave the Output folder setting alone. For cookies, put
+`cookies.txt` in `./config` and set the cookies file to `/config/cookies.txt`.
+
+To use the CLI against the container: `docker compose exec ytrec ytrec --config /config/config.json -o /recordings list`.
+To update yt-dlp, rebuild with `docker compose build --no-cache && docker compose up -d`.
+
 ## Web dashboard
 
 ```bash
 ytrec serve            # http://127.0.0.1:8765
 ```
 
-- **Record live**: paste a live URL (or `@handle`) and hit Record. Stop finalises the file cleanly.
+- **Record live**: paste a live URL (or `@handle`), optionally **Check stream** to preview it, then pick a mode:
+  - *From now*: record from the current moment, until it ends or for 15 min to 4 h
+  - *Full stream*: record from the broadcast start (stream must be live or just ended)
+  - *Time range*: e.g. `00:10:00 → 00:40:00` from the broadcast start; fetches up to the end time, then trims
+  - Quality (Default / 4K / 1080p / 720p / 480p / Audio only) and **Include live chat** (`.live_chat.json`)
+  - Stop finalises the file cleanly.
 - **Download video / audio**: paste a video or playlist URL, then pick
   - Video: MP4 / MKV / WebM, max quality from best down to 360p, optional subtitles
   - Audio only: MP3 / M4A / Opus / FLAC / WAV, best VBR or 320/192/128 kbps
@@ -39,7 +68,10 @@ ytrec serve            # http://127.0.0.1:8765
 ```bash
 # live streams
 ytrec record https://www.youtube.com/watch?v=XXXX       # waits if the stream is only scheduled
-ytrec record @SomeChannel --from-start                  # current live, including the DVR buffer
+ytrec record @SomeChannel --from-start                  # current live, from the broadcast start
+ytrec record URL --duration 30 -q 720 --chat            # next 30 min at ≤720p, plus live chat
+ytrec record URL --range 0:10:00 0:40:00                # just that segment of the broadcast
+ytrec record URL -a                                     # audio only (.m4a)
 ytrec add https://www.youtube.com/@SomeChannel          # add to the watch list
 ytrec watch                                             # auto-record watched channels (terminal)
 ytrec list                                              # show watched channels + live status

@@ -11,7 +11,7 @@ from pathlib import Path
 
 from .config import DEFAULT_PATH, ConfigStore
 from .monitor import Monitor, check_live, live_url_for
-from .recorder import AUDIO_FORMATS, VIDEO_FORMATS, DownloadOptions, RecordingManager
+from .recorder import AUDIO_FORMATS, VIDEO_FORMATS, DownloadOptions, LiveOptions, RecordingManager
 
 
 def _fmt(sec: int) -> str:
@@ -71,7 +71,14 @@ def main(argv=None) -> None:
 
     rp = sub.add_parser("record", help="record one stream now (waits if scheduled)")
     rp.add_argument("url", help="video URL, or channel/@handle (records its current live)")
-    rp.add_argument("--from-start", action="store_true", help="include the DVR buffer from the start")
+    rp.add_argument("--from-start", action="store_true", help="record the full stream from the broadcast start")
+    rp.add_argument("--duration", type=int, default=0, metavar="MIN", help="stop after this many minutes")
+    rp.add_argument("--range", nargs=2, metavar=("START", "END"),
+                    help="record only this segment, e.g. --range 0:10:00 0:40:00 (from the broadcast start)")
+    rp.add_argument("-q", "--quality", type=int, default=0, metavar="HEIGHT",
+                    help="max height, e.g. 1080 or 720 (default: Settings quality)")
+    rp.add_argument("-a", "--audio", action="store_true", help="audio only")
+    rp.add_argument("--chat", action="store_true", help="also save the live chat (.live_chat.json)")
 
     dl = sub.add_parser("download", help="download regular videos/playlists as video or audio")
     dl.add_argument("urls", nargs="+", help="one or more video or playlist URLs")
@@ -118,9 +125,16 @@ def main(argv=None) -> None:
             state = f"LIVE: {info['title']}" if info else "offline"
             print(f"{'*' if ch.enabled else ' '} {ch.name:25} {state}")
     elif a.cmd == "record":
-        if a.from_start:
-            store.settings.live_from_start = True
-        manager.start(live_url_for(a.url) if "youtube.com/@" in a.url or a.url.startswith("@") else a.url)
+        mode = "range" if a.range else "full" if a.from_start else "now"
+        lo = LiveOptions(mode=mode, duration=a.duration * 60, max_height=-1 if a.audio else a.quality,
+                         chat=a.chat, **({"start": a.range[0], "end": a.range[1]} if a.range else {}))
+        try:
+            lo.validate()
+        except ValueError as e:
+            sys.exit(str(e))
+        rec = manager.start(live_url_for(a.url) if "youtube.com/@" in a.url or a.url.startswith("@") else a.url,
+                            opts=lo)
+        print(f"recording: {rec.label}")
         _follow(manager)
     elif a.cmd == "download":
         mode = "audio" if a.audio else "video"

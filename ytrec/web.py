@@ -5,9 +5,14 @@ from dataclasses import asdict
 
 from flask import Flask, abort, jsonify, render_template, request
 
-from .monitor import Monitor
-from .recorder import AUDIO_FORMATS, VIDEO_FORMATS, DownloadOptions, RecordingManager
+from .monitor import Monitor, live_url_for, probe
+from .recorder import AUDIO_FORMATS, VIDEO_FORMATS, DownloadOptions, LiveOptions, RecordingManager
 from .config import ConfigStore
+
+
+def _live_url(url: str) -> str:
+    """Channel / @handle -> its /live URL; video URLs pass through unchanged."""
+    return live_url_for(url) if url.startswith("@") or "youtube.com/@" in url else url
 
 
 def create_app(store: ConfigStore, manager: RecordingManager, monitor: Monitor) -> Flask:
@@ -26,10 +31,27 @@ def create_app(store: ConfigStore, manager: RecordingManager, monitor: Monitor) 
 
     @app.post("/api/record")
     def record():
-        url = (request.json or {}).get("url", "").strip()
+        data = dict(request.json or {})
+        url = data.pop("url", "").strip()
         if not url:
             abort(400, "url required")
-        return jsonify(manager.start(url).to_dict())
+        known = LiveOptions.__dataclass_fields__
+        try:
+            opts = LiveOptions(**{k: v for k, v in data.items() if k in known}).validate()
+        except (ValueError, TypeError) as e:
+            return jsonify(error=str(e)), 400
+        return jsonify(manager.start(_live_url(url), opts=opts).to_dict())
+
+    @app.post("/api/probe")
+    def probe_stream():
+        url = (request.json or {}).get("url", "").strip()
+        if not url:
+            return jsonify(error="paste a URL first"), 400
+        try:
+            return jsonify(probe(_live_url(url), store.settings.cookies_file))
+        except Exception as e:  # yt-dlp DownloadError etc.
+            msg = str(e).replace("ERROR: ", "")
+            return jsonify(error=msg.splitlines()[0] if msg else "could not read that URL"), 400
 
     @app.post("/api/download")
     def download():

@@ -23,25 +23,48 @@ def live_url_for(channel_url: str) -> str:
     return u + "/live"
 
 
-def check_live(url: str, cookies: str = "") -> dict | None:
-    """Return {'id','title','channel','url'} if the URL is currently live, else None."""
+def _extract(url: str, cookies: str = "") -> dict:
+    """Metadata for a video / live URL without downloading. Follows redirects such as a
+    channel's /live page, which yt-dlp returns as a 'url' result pointing at the video."""
     import yt_dlp
 
     opts = {"quiet": True, "no_warnings": True, "skip_download": True, "noplaylist": True,
-            "extract_flat": False, "socket_timeout": 20}
+            "socket_timeout": 20}
     if cookies:
         opts["cookiefile"] = cookies
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(url, download=False, process=False)
+        for _ in range(3):
+            if not info or info.get("_type") not in ("url", "url_transparent") or not info.get("url"):
+                break
+            info = ydl.extract_info(info["url"], download=False, process=False, ie_key=info.get("ie_key"))
+    return info or {}
+
+
+def check_live(url: str, cookies: str = "") -> dict | None:
+    """Return {'id','title','channel','url'} if the URL is currently live, else None."""
     try:
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(url, download=False, process=False)
+        info = _extract(url, cookies)
     except Exception as e:  # not live, private, upcoming without wait, network...
         log.debug("check %s: %s", url, e)
         return None
-    if not info or info.get("live_status") != "is_live":
+    if info.get("live_status") != "is_live":
         return None
     return {"id": info.get("id", ""), "title": info.get("title", ""),
             "channel": info.get("channel") or info.get("uploader", ""),
             "url": info.get("webpage_url") or url}
+
+
+def probe(url: str, cookies: str = "") -> dict:
+    """Describe a stream for the dashboard's "Check stream" button. Raises on extraction errors."""
+    info = _extract(url, cookies)
+    return {"id": info.get("id", ""), "title": info.get("title", ""),
+            "channel": info.get("channel") or info.get("uploader", ""),
+            "url": info.get("webpage_url") or url,
+            "thumbnail": info.get("thumbnail") or "",
+            # is_live | is_upcoming | was_live | post_live | not_live
+            "live_status": info.get("live_status") or "not_live",
+            "started_at": info.get("release_timestamp") or info.get("timestamp")}
 
 
 class Monitor:

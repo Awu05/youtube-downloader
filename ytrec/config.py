@@ -20,7 +20,7 @@ class Channel:
 class Settings:
     output_dir: str = str(Path.home() / "ytrec-recordings")
     poll_interval: int = 60          # seconds between live checks
-    quality: str = "best"            # yt-dlp format selector
+    quality: str = "bv*+ba/b"        # yt-dlp format selector (live video+audio are separate streams)
     container: str = "mkv"           # mkv survives interruptions better than mp4
     live_from_start: bool = False    # grab the DVR buffer from the beginning
     cookies_file: str = ""           # for members-only / age-restricted streams

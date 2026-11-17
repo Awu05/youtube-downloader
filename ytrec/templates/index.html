@@ -52,6 +52,31 @@
   .bar > i { display:block; height:100%; background:var(--accent); transition:width .4s; }
   .s-downloading { color:var(--accent); } .s-processing { color:var(--warn); }
   .kind { font-size:11px; color:var(--muted); text-transform:uppercase; letter-spacing:.05em; }
+  .sub { font-weight:600; margin:16px 0 8px; }
+  .modes { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:10px; }
+  .mode { position:relative; display:flex; flex-direction:column; gap:4px; padding:14px; color:var(--text);
+          border:1px solid var(--line); border-radius:10px; background:var(--bg); cursor:pointer; font-size:14px; }
+  .mode.on { border-color:var(--accent); box-shadow:0 0 0 1px var(--accent) inset; }
+  .mode input[type=radio] { position:absolute; opacity:0; pointer-events:none; }
+  .mode:has(input[type=radio]:focus-visible) { outline:2px solid var(--accent); outline-offset:2px; }
+  .mode svg { width:22px; height:22px; fill:none; stroke:var(--accent); stroke-width:1.8;
+              stroke-linecap:round; stroke-linejoin:round; margin-bottom:4px; }
+  .mode svg .fill { fill:var(--accent); stroke:none; }
+  .mode .meta { white-space:normal; }
+  .mode .note { font-size:12px; color:var(--warn); }
+  .mode .inline { display:flex; align-items:center; gap:8px; margin-top:6px; font-size:13px; flex-wrap:wrap; }
+  .mode .inline select { flex:0 1 auto; padding:5px 8px; }
+  .mode .inline input { flex:0 1 96px; width:96px; padding:5px 8px; font-variant-numeric:tabular-nums; }
+  .mode:not(.on) .inline { opacity:.5; }
+  .go { display:flex; justify-content:space-between; align-items:center; gap:12px; margin-top:14px;
+        padding-top:12px; border-top:1px solid var(--line); flex-wrap:wrap; }
+  .go .meta { white-space:normal; }
+  .err { color:var(--accent); margin-top:6px; white-space:normal; }
+  .probe { display:flex; gap:12px; align-items:center; margin-top:10px; padding:10px;
+           border:1px solid var(--line); border-radius:8px; background:var(--bg); }
+  .probe img { width:120px; aspect-ratio:16/9; object-fit:cover; border-radius:6px; flex:none; }
+  .probe .title { white-space:normal; }
+  @media (max-width:520px) { .probe img { width:84px; } }
 </style>
 </head>
 <body>
@@ -63,9 +88,62 @@
       <button type="button" data-tab="live" class="on">Record live</button>
       <button type="button" data-tab="dl">Download video / audio</button>
     </div>
-    <form class="row pane" id="recForm" data-pane="live">
-      <input type="text" id="recUrl" placeholder="Paste a YouTube live URL (or @handle) to record now">
-      <button class="primary">Record</button>
+    <form class="pane" id="recForm" data-pane="live">
+      <div class="row">
+        <input type="text" id="recUrl" placeholder="Paste a YouTube live URL (or @handle)">
+        <button type="button" id="probeBtn">Check stream</button>
+      </div>
+      <div class="probe" id="probeInfo" hidden></div>
+
+      <div class="sub">Recording mode</div>
+      <div class="modes" id="recModes">
+        <label class="mode on">
+          <input type="radio" name="liveMode" value="now" checked>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M10 8.5v7l5.5-3.5z" class="fill"/></svg>
+          <b>From now</b>
+          <span class="meta">Start capturing from the current moment.</span>
+          <span class="inline">Record next
+            <select id="recDuration">
+              <option value="0">Until it ends</option><option value="900">15 min</option>
+              <option value="1800">30 min</option><option value="3600">1 hour</option>
+              <option value="7200">2 hours</option><option value="14400">4 hours</option>
+            </select></span>
+        </label>
+        <label class="mode">
+          <input type="radio" name="liveMode" value="full">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 6 4 12l7 6zM20 6l-7 6 7 6z" class="fill"/></svg>
+          <b>Full stream</b>
+          <span class="meta">Record from the broadcast start to the end.</span>
+          <span class="note">Needs the stream to be live (or just ended).</span>
+        </label>
+        <label class="mode">
+          <input type="radio" name="liveMode" value="range">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3v14h14M3 7h14v14"/></svg>
+          <b>Time range</b>
+          <span class="meta">Capture a segment, timed from the broadcast start. Fetches up to the end time, then trims.</span>
+          <span class="inline"><input type="text" id="recStart" value="00:00:00" aria-label="Start time">
+            → <input type="text" id="recEnd" value="00:30:00" aria-label="End time"></span>
+        </label>
+      </div>
+
+      <div class="opts">
+        <span class="meta">Quality</span>
+        <span class="seg" id="recQuality">
+          <button type="button" data-h="0" class="on" title="Uses the live quality from Settings">Default</button>
+          <button type="button" data-h="2160">4K</button>
+          <button type="button" data-h="1080">1080p</button>
+          <button type="button" data-h="720">720p</button>
+          <button type="button" data-h="480">480p</button>
+          <button type="button" data-h="-1">Audio only</button>
+        </span>
+        <label class="check"><input type="checkbox" id="recChat"> Include live chat (.json)</label>
+      </div>
+
+      <div class="go">
+        <span class="meta" id="recSummary"></span>
+        <button class="primary">Start recording</button>
+      </div>
+      <div class="meta err" id="recErr"></div>
     </form>
     <form class="pane" id="dlForm" data-pane="dl" hidden>
       <div class="row">
@@ -105,7 +183,7 @@
       <label>Check every (seconds) <input type="number" name="poll_interval" min="15"></label>
       <label>Live recording quality
         <select name="quality">
-          <option value="best">Best available</option>
+          <option value="bv*+ba/b">Best available</option>
           <option value="bv*[height<=1080]+ba/b[height<=1080]">Up to 1080p</option>
           <option value="bv*[height<=720]+ba/b[height<=720]">Up to 720p</option>
           <option value="bv*[height<=480]+ba/b[height<=480]">Up to 480p</option>
@@ -155,7 +233,7 @@ function renderRecs(recs) {
     <div>
       <span class="badge s-${r.status}">${r.status}</span>
       <div class="grow">
-        <div class="kind">${r.kind === "download" ? "Download · " + esc(r.label) : "Live recording"}${r.item ? " · item " + esc(r.item) : ""}</div>
+        <div class="kind">${r.kind === "download" ? "Download · " : "Live recording · "}${esc(r.label)}${r.item ? " · item " + esc(r.item) : ""}</div>
         <div class="title">${esc(r.title || r.url)}</div>
         <div class="meta">${[r.channel && r.channel !== "NA" ? esc(r.channel) : "",
           r.kind === "download" ? (r.progress != null ? r.progress.toFixed(0) + "%" : "") : dur(r.duration),
@@ -200,7 +278,10 @@ async function refresh() {
   try {
     const st = await api("/api/state");
     renderRecs(st.recordings); renderChans(st.settings.channels);
-    if (!settingsLoaded) { fillSettings(st.settings); settingsLoaded = true; }
+    if (!settingsLoaded) {
+      fillSettings(st.settings); settingsLoaded = true;
+      if (st.settings.live_from_start) setLiveMode("full");
+    }
   } catch (e) { /* server restarting */ }
 }
 
@@ -209,8 +290,66 @@ window.removeRec = id => api(`/api/recordings/${id}`, "DELETE").then(refresh);
 window.toggleCh = (url, enabled) => api("/api/channels", "PATCH", {url, enabled}).then(refresh);
 window.removeCh = url => api("/api/channels?url=" + encodeURIComponent(url), "DELETE").then(refresh);
 
+// ---- live recording options ----
+let recHeight = 0;
+const liveMode = () => document.querySelector("input[name=liveMode]:checked").value;
+function setLiveMode(mode) {
+  document.querySelectorAll("#recModes .mode").forEach(m => {
+    const r = m.querySelector("input[type=radio]");
+    r.checked = r.value === mode; m.classList.toggle("on", r.checked);
+  });
+  updateSummary();
+}
+document.querySelectorAll("input[name=liveMode]").forEach(r => r.onchange = () => setLiveMode(r.value));
+// clicking a control inside a card selects that card too
+document.querySelectorAll("#recModes .mode .inline").forEach(el =>
+  el.addEventListener("focusin", () => setLiveMode(el.closest(".mode").querySelector("input[type=radio]").value)));
+document.querySelectorAll("#recQuality button").forEach(b => b.onclick = () => {
+  recHeight = +b.dataset.h;
+  document.querySelectorAll("#recQuality button").forEach(x => x.classList.toggle("on", x === b));
+  updateSummary();
+});
+["#recDuration", "#recStart", "#recEnd", "#recChat"].forEach(s => $(s).addEventListener("input", updateSummary));
+function updateSummary() {
+  const m = liveMode(), d = +$("#recDuration").value;
+  const what = m === "now" ? "from now " + (d ? "for " + $("#recDuration").selectedOptions[0].text : "until the stream ends")
+    : m === "full" ? "the whole broadcast from its start"
+    : `${$("#recStart").value} → ${$("#recEnd").value} of the broadcast`;
+  const q = recHeight === -1 ? "audio only" : recHeight ? `up to ${recHeight === 2160 ? "4K" : recHeight + "p"}` : "default quality";
+  $("#recSummary").textContent = `Records ${what}, ${q}${$("#recChat").checked ? ", with live chat" : ""}.`;
+}
+updateSummary();
+
+const LIVE_LABEL = { is_live: ["LIVE", "s-live"], is_upcoming: ["Upcoming", "s-waiting"],
+  was_live: ["Ended", "s-stopped"], post_live: ["Just ended", "s-stopped"], not_live: ["Not a live stream", "s-stopped"] };
+$("#probeBtn").onclick = async () => {
+  const url = $("#recUrl").value.trim(), box = $("#probeInfo"), btn = $("#probeBtn");
+  if (!url) { $("#recErr").textContent = "Paste a URL first."; return; }
+  btn.disabled = true; btn.textContent = "Checking…"; $("#recErr").textContent = "";
+  try {
+    const r = await api("/api/probe", "POST", {url});
+    if (r.error) { box.hidden = true; $("#recErr").textContent = r.error; return; }
+    const [txt, cls] = LIVE_LABEL[r.live_status] || [r.live_status, "s-stopped"];
+    const hint = r.live_status === "is_upcoming" ? "Not started yet. Recording will wait for it."
+      : r.live_status === "not_live" ? "This is a regular video. Use the Download tab."
+      : r.live_status === "is_live" && r.started_at ? "Live for " + dur(Math.max(0, Math.round(Date.now()/1000 - r.started_at))) : "";
+    box.innerHTML = `${r.thumbnail ? `<img src="${esc(r.thumbnail)}" alt="">` : ""}
+      <div class="grow"><span class="badge ${cls}">${esc(txt)}</span>
+        <div class="title">${esc(r.title)}</div>
+        <div class="meta">${[esc(r.channel), esc(hint)].filter(Boolean).join(" · ")}</div></div>`;
+    box.hidden = false;
+  } finally { btn.disabled = false; btn.textContent = "Check stream"; }
+};
+
 $("#recForm").onsubmit = e => { e.preventDefault(); const url = $("#recUrl").value.trim();
-  if (url) api("/api/record", "POST", {url}).then(() => { $("#recUrl").value = ""; refresh(); }); };
+  if (!url) { $("#recErr").textContent = "Paste a URL first."; return; }
+  const body = { url, mode: liveMode(), max_height: recHeight, chat: $("#recChat").checked,
+    duration: +$("#recDuration").value, start: $("#recStart").value, end: $("#recEnd").value };
+  api("/api/record", "POST", body).then(r => {
+    $("#recErr").textContent = r.error || "";
+    if (!r.error) { $("#recUrl").value = ""; $("#probeInfo").hidden = true; refresh(); }
+  });
+};
 $("#dlForm").onsubmit = e => { e.preventDefault(); const url = $("#dlUrl").value.trim(); if (!url) return;
   const q = $("#dlQuality").value, body = { url, mode: dlMode, format: $("#dlFormat").value,
     playlist: $("#dlPlaylist").checked, subtitles: dlMode === "video" && $("#dlSubs").checked };

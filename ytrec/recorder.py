@@ -27,6 +27,57 @@ ITEM_RE = re.compile(r"\[download\] Downloading item (?P<n>\d+) of (?P<total>\d+
 ACTIVE = ("starting", "waiting", "recording", "downloading", "processing")
 VIDEO_FORMATS = ("mp4", "mkv", "webm")
 AUDIO_FORMATS = ("mp3", "m4a", "opus", "flac", "wav")
+LIVE_MODES = ("now", "full", "range")
+TIME_RE = re.compile(r"^\d{1,3}(:\d{1,2}){0,2}$")
+
+
+def to_seconds(t: str) -> int:
+    """'1:02:03' / '02:03' / '45' -> seconds."""
+    total = 0
+    for part in t.split(":"):
+        total = total * 60 + int(part)
+    return total
+
+
+def fmt_secs(s: int) -> str:
+    return f"{s // 3600:02d}:{s % 3600 // 60:02d}:{s % 60:02d}"
+
+
+@dataclass
+class LiveOptions:
+    mode: str = "now"          # now: from the current moment | full: from broadcast start | range: a segment
+    duration: int = 0          # mode "now": stop after this many seconds (0 = until the stream ends)
+    start: str = "00:00:00"    # mode "range": offsets from the broadcast start
+    end: str = ""
+    max_height: int = 0        # 0 = Settings quality, -1 = audio only, else e.g. 1080
+    chat: bool = False         # also save the live chat (.live_chat.json)
+
+    def validate(self) -> "LiveOptions":
+        if self.mode not in LIVE_MODES:
+            raise ValueError(f"mode must be one of {', '.join(LIVE_MODES)}")
+        self.duration = max(0, int(self.duration or 0))
+        self.max_height = int(self.max_height or 0)
+        self.chat = bool(self.chat)
+        if self.mode == "range":
+            self.start, self.end = (self.start or "0").strip(), (self.end or "").strip()
+            if not TIME_RE.match(self.start) or not TIME_RE.match(self.end):
+                raise ValueError("time range must be HH:MM:SS")
+            if to_seconds(self.end) <= to_seconds(self.start):
+                raise ValueError("time range end must be after its start")
+        return self
+
+    def describe(self) -> str:
+        if self.mode == "range":
+            parts = [f"{fmt_secs(to_seconds(self.start))} → {fmt_secs(to_seconds(self.end))}"]
+        elif self.mode == "full":
+            parts = ["full stream"]
+        else:
+            d = self.duration
+            parts = ["from now" + ((f" · {d // 60} min" if d >= 60 else f" · {d}s") if d else "")]
+        parts.append({0: "", -1: "audio only"}.get(self.max_height, f"{self.max_height}p"))
+        if self.chat:
+            parts.append("chat")
+        return " · ".join(p for p in parts if p)
 
 
 @dataclass
@@ -71,6 +122,12 @@ class Recording:
     item: str = ""             # "3/12" for playlists
     _proc: subprocess.Popen | None = None
     _stop_requested: bool = False
+    _stop_after: int = 0       # seconds of recording before an automatic stop
+    _auto_stopped: bool = False
+    _timer_started: bool = False
+    _range: tuple[int, int] | None = None   # (start, end) seconds for a time-range clip
+    _released: float = 0.0                  # broadcast start (unix time), if known
+    _chat_proc: subprocess.Popen | None = None
 
     def to_dict(self) -> dict:
         end = self.ended_at or time.time()
@@ -94,25 +151,54 @@ def ytdlp_command() -> list[str]:
     return [exe] if exe else [sys.executable, "-m", "yt_dlp"]
 
 
-def build_command(url: str, s: Settings) -> list[str]:
+def live_template(s: Settings, o: LiveOptions | None = None) -> str:
     out = Path(s.output_dir).expanduser()
-    template = str(out / "%(channel,uploader|Unknown)s" / "%(upload_date>%Y-%m-%d)s %(title).150B [%(id)s].%(ext)s")
+    clip = ""
+    if o and o.mode == "range":   # no ':' so the name is valid on Windows too
+        clip = f" (clip {fmt_secs(to_seconds(o.start)).replace(':', '.')}-{fmt_secs(to_seconds(o.end)).replace(':', '.')})"
+    return str(out / "%(channel,uploader|Unknown)s" / f"%(upload_date>%Y-%m-%d)s %(title).150B{clip} [%(id)s].%(ext)s")
+
+
+def live_format(s: Settings, o: LiveOptions) -> str:
+    if o.max_height == -1:
+        return "ba/b"
+    if o.max_height > 0:
+        h = f"[height<={o.max_height}]"
+        return f"bv*{h}+ba/b{h}/bv*+ba/b"
+    return "bv*+ba/b" if s.quality in ("", "best") else s.quality
+
+
+def build_command(url: str, s: Settings, o: LiveOptions | None = None) -> list[str]:
+    o = o or LiveOptions(mode="full" if s.live_from_start else "now")
     cmd = ytdlp_command() + [
         url,
-        "-f", s.quality,
+        "-f", live_format(s, o),
         "--merge-output-format", s.container,
-        "-o", template,
+        "-o", live_template(s, o),
         "--wait-for-video", "15-120",   # if stream is scheduled, wait for it to start
         "--no-playlist",
         "--hls-use-mpegts",             # keeps a playable file even if cut off mid-stream
         "--newline",
         "--no-colors",
-        "--print", "before_dl:__META__%(id)s\t%(channel)s\t%(title)s",
+        "--print", "before_dl:__META__%(id)s\t%(channel)s\t%(title)s\t%(release_timestamp|)s",
         "--no-quiet",
         "--embed-metadata",
     ]
-    if s.live_from_start:
+    if o.max_height == -1:   # YouTube live audio is AAC; name it .m4a, not .mp4
+        cmd += ["--remux-video", "aac>m4a/mp4>m4a"]
+    if o.mode in ("full", "range"):
+        # Range: yt-dlp can't partially download a live-from-start stream, so the manager records from
+        # the broadcast start, stops once past the end, then cuts the segment out with ffmpeg.
         cmd.append("--live-from-start")
+    if s.cookies_file:
+        cmd += ["--cookies", os.path.expanduser(s.cookies_file)]
+    return cmd
+
+
+def build_chat_command(url: str, s: Settings, o: LiveOptions | None = None) -> list[str]:
+    """Separate process that saves the live chat (runs alongside the video recording)."""
+    cmd = ytdlp_command() + [url, "--skip-download", "--write-subs", "--sub-langs", "live_chat",
+                             "-o", live_template(s, o), "--no-playlist", "--no-colors"]
     if s.cookies_file:
         cmd += ["--cookies", os.path.expanduser(s.cookies_file)]
     return cmd
@@ -179,15 +265,128 @@ class RecordingManager:
         return any(r.active and r.video_id == video_id for r in self.recordings.values())
 
     # -- control ----------------------------------------------------------
-    def start(self, url: str, video_id: str = "", title: str = "", channel: str = "") -> Recording:
+    def start(self, url: str, video_id: str = "", title: str = "", channel: str = "",
+              opts: LiveOptions | None = None) -> Recording:
         """Record a live stream."""
+        s = self._settings()
+        opts = (opts or LiveOptions(mode="full" if s.live_from_start else "now")).validate()
         with self._lock:
             if video_id and self.is_recording_video(video_id):
                 return next(r for r in self.recordings.values() if r.active and r.video_id == video_id)
             rec = Recording(id=uuid.uuid4().hex[:8], url=url, video_id=video_id, title=title,
-                            channel=channel, label="live")
+                            channel=channel, label=opts.describe())
+            rec._stop_after = opts.duration if opts.mode == "now" else 0
+            if opts.mode == "range":
+                rec._range = (to_seconds(opts.start), to_seconds(opts.end))
             self.recordings[rec.id] = rec
-        return self._launch(rec, build_command(url, self._settings()))
+        self._launch(rec, build_command(url, s, opts))
+        if rec._range and rec._proc:
+            threading.Thread(target=self._watch_range, args=(rec,), daemon=True).start()
+        if opts.chat and rec._proc:
+            try:
+                rec._chat_proc = subprocess.Popen(build_chat_command(url, s, opts), stdout=subprocess.DEVNULL,
+                                                  stderr=subprocess.DEVNULL, **self._popen_kwargs())
+                rec.log.append("[chat] saving live chat alongside the recording")
+            except OSError as e:
+                rec.log.append(f"[chat] could not start: {e}")
+        return rec
+
+    @staticmethod
+    def _popen_kwargs() -> dict:
+        return {"start_new_session": True} if os.name != "nt" else {
+            "creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+
+    @staticmethod
+    def _interrupt(proc: subprocess.Popen) -> None:
+        """SIGINT lets yt-dlp/ffmpeg finalise the file cleanly."""
+        try:
+            if os.name == "nt":
+                proc.send_signal(signal.CTRL_BREAK_EVENT)
+            else:
+                os.killpg(proc.pid, signal.SIGINT)
+        except (ProcessLookupError, OSError):
+            pass
+
+    def _auto_stop(self, rec: Recording, reason: str = "") -> None:
+        if rec.active:
+            rec.log.append(f"[ytrec] {reason or f'time limit of {rec._stop_after // 60} min reached'}; stopping")
+            rec._auto_stopped = True
+            self.stop(rec.id)
+
+    def _watch_range(self, rec: Recording) -> None:
+        """Stop a from-start recording once every stream has been fetched past the range end.
+
+        yt-dlp keeps '<file>.f<format>.<ext>.ytdl' state files with the current fragment index;
+        YouTube live fragments are a fixed length, estimated from the broadcast's age.
+        """
+        import json
+        out = Path(self._settings().output_dir).expanduser()
+        end = rec._range[1] + 10   # a little slack so the cut has data to land on
+        while rec._proc.poll() is None:
+            time.sleep(3)
+            if not rec.video_id:
+                continue
+            states = [p for p in out.rglob("*.ytdl") if f"[{rec.video_id}]" in p.name and "(clip " in p.name]
+            idx, count = [], 0
+            for p in states:
+                try:
+                    d = json.loads(p.read_text())["downloader"]
+                    idx.append(d["current_fragment"]["index"])
+                    count = max(count, d.get("fragment_count") or 0)
+                except (OSError, ValueError, KeyError, TypeError):
+                    pass
+            if not idx:
+                continue
+            spf = (time.time() - rec._released) / count if rec._released and count else 5.0
+            if not 0.5 <= spf <= 10:
+                spf = 5.0
+            got = min(idx) * spf
+            rec.size = f"{fmt_secs(int(got))} fetched"
+            if got >= end:
+                self._auto_stop(rec, f"reached {fmt_secs(rec._range[1])}")
+                return
+
+    def _finalise_chat(self, rec: Recording) -> None:
+        """An interrupted chat download is left as '.live_chat.json.part' (+ '-FragN' scraps).
+        Every line is a complete JSON object, so just give it its final name."""
+        if not rec.video_id:
+            return
+        tag = f"[{rec.video_id}]"
+        for p in Path(self._settings().output_dir).expanduser().rglob("*.live_chat.json.part*"):
+            if tag not in p.name:
+                continue
+            if p.name.endswith(".part"):
+                final = p.with_name(p.name[:-5])
+                if not final.exists():
+                    p.replace(final)
+                    rec.log.append(f"[chat] saved {final.name}")
+            else:
+                p.unlink(missing_ok=True)
+
+    def _cut_range(self, rec: Recording) -> None:
+        """Trim a from-start recording down to the requested range (stream copy, no re-encode)."""
+        src = Path(rec.output_file) if rec.output_file else None
+        if not src or not src.exists():
+            stem = f"[{rec.video_id}]"
+            found = [p for p in Path(self._settings().output_dir).expanduser().rglob("*")
+                     if stem in p.name and "(clip " in p.name and p.suffix not in (".part", ".ytdl")]
+            src = max(found, key=lambda p: p.stat().st_mtime) if found else None
+        if not src or not src.exists():
+            rec.log.append("[ytrec] nothing was recorded to cut")
+            return
+        start, end = rec._range
+        tmp = src.with_name(src.stem + ".cut" + src.suffix)
+        rec.status = "processing"
+        rec.log.append(f"[ytrec] cutting {fmt_secs(start)} → {fmt_secs(end)}")
+        r = subprocess.run(["ffmpeg", "-y", "-v", "error", "-ss", str(start), "-to", str(end), "-i", str(src),
+                            "-map", "0", "-c", "copy", str(tmp)], capture_output=True, text=True)
+        if r.returncode == 0 and tmp.exists() and tmp.stat().st_size > 0:
+            tmp.replace(src)
+            rec.output_file = str(src)
+            rec.size = f"{src.stat().st_size / 1048576:.1f}MiB"
+        else:
+            tmp.unlink(missing_ok=True)
+            rec.log.append(f"[ytrec] cut failed, kept the full recording: {r.stderr.strip()[-300:]}")
 
     def download(self, url: str, opts: DownloadOptions | None = None) -> Recording:
         """Download a regular video / playlist, as video or audio only."""
@@ -199,11 +398,9 @@ class RecordingManager:
 
     def _launch(self, rec: Recording, cmd: list[str]) -> Recording:
         Path(self._settings().output_dir).expanduser().mkdir(parents=True, exist_ok=True)
-        kwargs = {"start_new_session": True} if os.name != "nt" else {
-            "creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
         try:
             rec._proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                         text=True, bufsize=1, errors="replace", **kwargs)
+                                         text=True, bufsize=1, errors="replace", **self._popen_kwargs())
         except OSError as e:
             rec.status, rec.ended_at = "failed", time.time()
             rec.log.append(f"failed to launch yt-dlp: {e}")
@@ -216,14 +413,7 @@ class RecordingManager:
         if not rec or not rec.active or not rec._proc:
             return False
         rec._stop_requested = True
-        # SIGINT lets yt-dlp/ffmpeg finalise the file cleanly.
-        try:
-            if os.name == "nt":
-                rec._proc.send_signal(signal.CTRL_BREAK_EVENT)
-            else:
-                os.killpg(rec._proc.pid, signal.SIGINT)
-        except ProcessLookupError:
-            pass
+        self._interrupt(rec._proc)
         threading.Thread(target=self._kill_later, args=(rec,), daemon=True).start()
         return True
 
@@ -254,9 +444,11 @@ class RecordingManager:
             if not line:
                 continue
             if line.startswith("__META__"):
-                parts = line[8:].split("\t", 2) + ["", "", ""]
+                parts = line[8:].split("\t", 3) + ["", "", "", ""]
                 rec.video_id, rec.channel, rec.title = (parts[0] or rec.video_id,
                                                         parts[1] or rec.channel, parts[2] or rec.title)
+                if parts[3].strip().isdigit():
+                    rec._released = float(parts[3])
                 continue
             rec.log.append(line)
             if rec.kind == "download":
@@ -269,6 +461,12 @@ class RecordingManager:
                 rec.output_file = m.group("path")
                 rec.status = "recording"
             if line.startswith("[download]") or line.startswith("frame=") or "size=" in line:
+                if rec._stop_after and not rec._timer_started:
+                    # count the time limit from when data actually starts flowing, not while waiting
+                    rec._timer_started = True
+                    t = threading.Timer(rec._stop_after, self._auto_stop, args=(rec,))
+                    t.daemon = True
+                    t.start()
                 rec.status = "recording"
                 if m := re.search(r"size=\s*(\S+)", line):
                     rec.size = m.group(1)
@@ -278,12 +476,24 @@ class RecordingManager:
                 if m := re.search(r"bitrate=\s*(\S+)", line):
                     rec.speed = m.group(1)
         rec.return_code = proc.wait()
+        if rec._chat_proc and rec._chat_proc.poll() is None:
+            self._interrupt(rec._chat_proc)
+            try:
+                rec._chat_proc.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                rec._chat_proc.terminate()
+        if rec._chat_proc:
+            self._finalise_chat(rec)
+        if rec._range:
+            self._cut_range(rec)
         if rec.kind == "download":
             shutil.rmtree(Path(self._settings().output_dir).expanduser() / ".tmp" / rec.id, ignore_errors=True)
             if rec.return_code == 0:
                 rec.progress = 100.0
         rec.ended_at = time.time()
-        if rec._stop_requested:
+        if rec._auto_stopped:
+            rec.status = "finished"
+        elif rec._stop_requested:
             rec.status = "stopped"
         elif rec.return_code == 0:
             rec.status = "finished"
