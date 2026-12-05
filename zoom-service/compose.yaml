@@ -1,0 +1,23 @@
+services:
+  zoom-recorder:
+    extends:
+      file: compose.worker.yaml
+      service: zoom-recorder
+    build:
+      context: ..
+      dockerfile: zoom-service/Dockerfile
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=./chromium-seccomp.json
+    ports:
+      - "${ZOOM_BIND:-127.0.0.1}:${ZOOM_PORT:-8766}:8766"
+    environment:
+      YTREC_PASSWORD: "${ZOOM_PASSWORD:?Set ZOOM_PASSWORD in zoom-service/.env}"
+      YTREC_SECURE_COOKIES: "${ZOOM_SECURE_COOKIES:-0}"
+      ZOOM_TRUSTED_PROXY: "${ZOOM_TRUSTED_PROXY:-}"
+    volumes:
+      - settings:/data
+      - recordings:/recordings
+volumes:
+  settings:
+  recordings:

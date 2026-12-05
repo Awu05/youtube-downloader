@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Sign in · YouTube Recorder</title>
+<title>Sign in · {{ config.get('RECORDER_NAME', 'YouTube Recorder') }}</title>
 <style>
   :root { --bg:#f6f6f4; --card:#fff; --text:#1c1c1a; --muted:#6b6b66; --line:#e3e3de; --accent:#d8322b; }
   @media (prefers-color-scheme: dark) {
@@ -25,7 +25,7 @@
 </head>
 <body>
 <form method="post">
-  <h1><span></span>YouTube Recorder</h1>
+  <h1><span></span>{{ config.get('RECORDER_NAME', 'YouTube Recorder') }}</h1>
   <input type="password" name="password" placeholder="Password" aria-label="Password" autofocus required
          autocomplete="current-password">
   {% if error %}<p class="err">{{ error }}</p>{% endif %}

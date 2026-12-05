@@ -1,0 +1,316 @@
+<style>
+  #zoom-panel section + section { border-top:1px solid var(--line); margin-top:16px; }
+  #zoom-panel h2 { font-size:1rem; margin:12px 0 8px; text-transform:none; letter-spacing:0; color:var(--text); }
+  #zoom-panel .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  #zoom-panel label { color:var(--muted); font-size:13px; display:block; margin:4px 0; }
+  #zoom-panel input:not([type=checkbox]) {
+    flex:1; min-width:140px; padding:9px 11px; border:1px solid var(--line); border-radius:7px;
+    background:var(--bg); color:var(--text); font:inherit;
+  }
+  #zoom-panel button:disabled { cursor:default; opacity:.5; }
+  #zoom-panel #zoom-browser {
+    width:100%; height:auto; display:block; aspect-ratio:16/9; margin:12px 0;
+    border-radius:8px; background:#171a20;
+  }
+  #zoom-panel #zoom-browser:focus-visible { outline:3px solid var(--accent); outline-offset:2px; }
+  #zoom-panel [hidden] { display:none !important; }
+  #zoom-panel #zoom-join .row + .row { margin-top:8px; }
+  #zoom-panel #zoom-sessionPanel .row { margin-top:12px; }
+  #zoom-panel .secondary, #zoom-panel #zoom-status { color:var(--muted); font-size:13px; }
+  #zoom-panel #zoom-error { color:var(--accent); }
+  #zoom-panel #zoom-status:empty, #zoom-panel #zoom-error:empty { display:none; }
+  #zoom-panel ul { padding:0; margin:8px 0; list-style:none; }
+  #zoom-panel li {
+    display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;
+    border-top:1px solid var(--line); padding:8px 0; overflow-wrap:anywhere;
+  }
+  #zoom-panel li:first-child { border-top:0; }
+  #zoom-panel .button {
+    color:inherit; text-decoration:none; padding:4px 10px; border:1px solid var(--line); border-radius:7px;
+  }
+</style>
+<div id="zoom-panel" data-api="{{ zoom_base }}">
+  <section aria-labelledby="zoom-joinTitle">
+    <h2 id="zoom-joinTitle">Join a meeting</h2>
+    <p class="secondary" id="zoom-joinHelp">Join now or set a time. Use the preview if Zoom asks you to sign in or verify your identity. The host controls waiting-room admission.</p>
+    <form id="zoom-join">
+      <label for="zoom-invite">Zoom invite link</label>
+      <div class="row">
+        <input id="zoom-invite" type="url" autocomplete="off" maxlength="4096" placeholder="https://zoom.us/j/123456789" aria-describedby="zoom-joinHelp" required>
+      </div>
+      <div class="row">
+        <label for="zoom-name">Display name</label>
+        <input id="zoom-name" type="text" maxlength="64" placeholder="Meeting Recorder">
+        <label for="zoom-passcode">Passcode, if separate</label>
+        <input id="zoom-passcode" type="password" maxlength="128" autocomplete="off">
+      </div>
+      <div class="row">
+        <label for="zoom-at">Join time <span id="zoom-timeZone" class="secondary"></span></label>
+        <input id="zoom-at" type="datetime-local">
+        <label><input id="zoom-autoRecord" type="checkbox"> Record on join (I have permission)</label>
+      </div>
+      <div class="row">
+        <button class="primary" id="zoom-auto" disabled>Join automatically</button>
+        <button id="zoom-open" disabled>Open manually</button>
+      </div>
+    </form>
+    <div id="zoom-schedulePanel" hidden>
+      <h2>Scheduled joins</h2>
+      <ul id="zoom-scheduled"></ul>
+      <p id="zoom-scheduleNotice" class="secondary" role="status"></p>
+    </div>
+    <div id="zoom-sessionPanel" hidden>
+      <img id="zoom-browser" tabindex="0" width="{{ width }}" height="{{ height }}" alt="Interactive view of the server browser. Press Escape to return to the dashboard controls." hidden>
+      <form id="zoom-sendText" class="row">
+        <label for="zoom-text">Send text to the focused field</label>
+        <input id="zoom-text" type="password" autocomplete="off" maxlength="1024" required>
+        <button>Send</button>
+      </form>
+      <div class="row">
+        <label><input id="zoom-permission" type="checkbox"> I have permission to record</label>
+        <label for="zoom-duration">Stop after</label>
+        <select id="zoom-duration">
+          <option value="0">Until stopped</option><option value="15">15 min</option><option value="30">30 min</option>
+          <option value="60">1 hour</option><option value="120">2 hours</option><option value="240">4 hours</option>
+        </select>
+        <button id="zoom-record" class="primary" disabled>Start recording</button>
+        <button id="zoom-stop" hidden>Stop and save</button>
+        <button id="zoom-leave">Leave meeting</button>
+      </div>
+    </div>
+    <p id="zoom-status" role="status"></p>
+    <p id="zoom-error" role="alert"></p>
+  </section>
+  <section aria-labelledby="zoom-filesTitle">
+    <h2 id="zoom-filesTitle">Recordings</h2>
+    <p id="zoom-empty" class="secondary">No recordings yet.</p>
+    <ul id="zoom-files"></ul>
+  </section>
+</div>
+<script type="module">
+const panel = document.getElementById("zoom-panel");
+const pane = panel.closest("[data-pane]");
+const $ = id => document.getElementById("zoom-" + id);
+const error = $("error"), preview = $("browser");
+const width = Number(preview.getAttribute("width")), height = Number(preview.getAttribute("height"));
+const keys = {
+  Enter: "Return", Tab: "Tab", Backspace: "BackSpace", Delete: "Delete",
+  ArrowLeft: "Left", ArrowRight: "Right", ArrowUp: "Up", ArrowDown: "Down",
+  Home: "Home", End: "End", PageUp: "Page_Up", PageDown: "Page_Down"
+};
+let current = {}, pending = false, inputQueue = Promise.resolve(), previewURL = "", wheelAt = 0, connected = false;
+$("timeZone").textContent = Intl.DateTimeFormat().resolvedOptions().timeZone;
+
+async function request(path, method = "GET", body) {
+  const options = {method, cache: "no-store"};
+  if (body !== undefined) {
+    options.headers = {"Content-Type": "application/json"};
+    options.body = JSON.stringify(body);
+  }
+  const response = await fetch(panel.dataset.api + path, options);
+  if (response.status === 401) {
+    location.href = "/login";
+    throw new Error("Sign in again.");
+  }
+  if (!response.ok) {
+    const result = await response.json().catch(() => ({}));
+    throw new Error(result.error || "The server could not complete the request.");
+  }
+  return response;
+}
+
+function render() {
+  const active = Boolean(current.session), recording = Boolean(current.recording);
+  $("sessionPanel").hidden = !active || !connected;
+  $("invite").disabled = pending || !connected;
+  $("open").disabled = pending || active || !connected || Boolean($("at").value);
+  $("auto").disabled = pending || !connected || (active && !$("at").value);
+  $("auto").textContent = $("at").value ? "Schedule join" : "Join automatically";
+  $("permission").disabled = $("duration").disabled = pending || recording;
+  $("record").disabled = pending || !$("permission").checked;
+  $("record").hidden = recording;
+  $("stop").hidden = !recording;
+  $("stop").disabled = $("leave").disabled = pending;
+  $("status").textContent = !connected ? "" : recording
+    ? `${current.message || `Recording with ${current.encoder} H.264.`} You can close this dashboard.`
+    : current.saving ? "Saving recording segments to the server."
+    : current.message || current.join_status || (active ? "Use the preview to finish joining Zoom before recording." : "");
+}
+
+function renderSchedule(entries, notice) {
+  $("schedulePanel").hidden = !entries.length && !notice;
+  $("scheduleNotice").textContent = notice || "";
+  $("scheduled").replaceChildren(...entries.map(entry => {
+    const row = document.createElement("li"), title = document.createElement("span"), cancel = document.createElement("button");
+    title.textContent = `Meeting ${entry.meeting} · ${new Date(entry.at * 1000).toLocaleString()}${entry.record ? " · Auto record" : ""}`;
+    cancel.textContent = "Cancel";
+    cancel.onclick = () => change(`/schedule/${entry.id}`, "DELETE", {});
+    row.append(title, cancel);
+    return row;
+  }));
+}
+
+async function loadState() {
+  const result = await (await request("/state")).json();
+  if (current.session !== result.session) {
+    $("permission").checked = false;
+    $("text").value = "";
+    clearPreview();
+  }
+  if (!connected || current.files_version !== result.files_version) loadFiles().catch(() => {});
+  if (current.schedule_notice !== result.schedule_notice ||
+      JSON.stringify(current.scheduled) !== JSON.stringify(result.scheduled)) {
+    renderSchedule(result.scheduled || [], result.schedule_notice);
+  }
+  if (!connected) error.textContent = "";
+  connected = true;
+  current = result;
+  render();
+}
+
+function clearPreview() {
+  if (previewURL) URL.revokeObjectURL(previewURL);
+  previewURL = "";
+  preview.removeAttribute("src");
+  preview.hidden = true;
+}
+
+async function updatePreview() {
+  const sid = current.session;
+  if (!sid || document.hidden || pending) return;
+  const blob = await (await request(`/session/${sid}/preview`)).blob();
+  if (current.session !== sid) return;
+  if (previewURL) URL.revokeObjectURL(previewURL);
+  previewURL = URL.createObjectURL(blob);
+  preview.src = previewURL;
+  preview.hidden = false;
+}
+
+async function loadFiles() {
+  const files = await (await request("/files")).json();
+  $("empty").hidden = files.length > 0;
+  $("files").replaceChildren(...files.map(file => {
+    const row = document.createElement("li"), title = document.createElement("span");
+    const actions = document.createElement("div"), link = document.createElement("a"), remove = document.createElement("button");
+    const path = "/files/" + encodeURIComponent(file.name);
+    title.textContent = `${file.name} · ${(file.size / 1048576).toFixed(1)} MB`;
+    link.className = "button";
+    link.href = panel.dataset.api + path;
+    link.textContent = "Download";
+    actions.className = "row";
+    remove.textContent = "Delete";
+    remove.className = "small danger";
+    remove.setAttribute("aria-label", `Delete ${file.name}`);
+    remove.onclick = () => {
+      if (confirm(`Delete ${file.name}?`)) change(path, "DELETE", {});
+    };
+    actions.append(link, remove);
+    row.append(title, actions);
+    return row;
+  }));
+}
+
+async function change(path, method, body) {
+  if (pending) return;
+  pending = true;
+  error.textContent = "";
+  render();
+  try {
+    await request(path, method, body);
+    await loadState();
+    await loadFiles();
+    return true;
+  } catch (e) {
+    error.textContent = e.message;
+  } finally {
+    pending = false;
+    render();
+  }
+}
+
+$("join").onsubmit = async e => {
+  e.preventDefault();
+  const url = $("invite").value.trim();
+  const at = $("at").value;
+  const auto = e.submitter !== $("open");
+  const data = {url, auto};
+  if (auto) {
+    Object.assign(data, {name: $("name").value, passcode: $("passcode").value,
+      record: $("autoRecord").checked, permission: $("autoRecord").checked});
+    if (at) data.at = new Date(at).getTime() / 1000;
+  }
+  if (await change(auto && at ? "/schedule" : "/session", "POST", data)) {
+    $("invite").value = $("passcode").value = $("at").value = "";
+    $("autoRecord").checked = false;
+    render();
+  }
+};
+$("at").oninput = render;
+$("permission").onchange = render;
+$("record").onclick = () => change(`/session/${current.session}/record`, "POST", {
+  permission: $("permission").checked, minutes: Number($("duration").value)
+});
+$("stop").onclick = () => change(`/session/${current.session}/stop`, "POST", {});
+$("leave").onclick = () => change(`/session/${current.session}`, "DELETE", {});
+
+function sendInput(data) {
+  const sid = current.session;
+  if (!sid || pending) return;
+  inputQueue = inputQueue.then(async () => {
+    if (current.session !== sid) return;
+    await request(`/session/${sid}/input`, "POST", data);
+  }).catch(e => { error.textContent = e.message; });
+}
+
+function sendPointer(e, action) {
+  const box = preview.getBoundingClientRect();
+  const x = Math.max(0, Math.min(width - 1, Math.floor((e.clientX - box.left) * width / box.width)));
+  const y = Math.max(0, Math.min(height - 1, Math.floor((e.clientY - box.top) * height / box.height)));
+  sendInput({action, x, y, down: e.deltaY > 0});
+}
+
+preview.onclick = e => { preview.focus(); sendPointer(e, "click"); };
+preview.addEventListener("wheel", e => {
+  e.preventDefault();
+  if (Date.now() - wheelAt < 120) return;
+  wheelAt = Date.now();
+  sendPointer(e, "wheel");
+}, {passive: false});
+preview.onkeydown = e => {
+  if (e.key === "Escape") {
+    e.preventDefault();
+    $("text").focus();
+    return;
+  }
+  const key = e.key === "Tab" && e.shiftKey ? "shift+Tab" :
+    e.key.toLowerCase() === "a" && (e.ctrlKey || e.metaKey) ? "ctrl+a" : keys[e.key];
+  if (key) sendInput({action: "key", key});
+  else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) sendInput({action: "text", text: e.key});
+  else return;
+  e.preventDefault();
+};
+$("sendText").onsubmit = e => {
+  e.preventDefault();
+  const input = $("text");
+  sendInput({action: "text", text: input.value});
+  input.value = "";
+  preview.focus();
+};
+
+async function poll() {
+  try {
+    if (!pending && !pane?.hidden && !document.hidden) {
+      await loadState();
+      await updatePreview();
+    }
+  } catch (e) {
+    connected = false;
+    error.textContent = e.message;
+    clearPreview();
+    render();
+  } finally {
+    setTimeout(poll, current.session ? 700 : 1800);
+  }
+}
+poll();
+</script>

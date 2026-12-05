@@ -12,6 +12,8 @@ from .config import ConfigStore
 from .history import HistoryStore
 from .storage import Storage
 from .auth import init_auth
+from .zoom_capture import HEIGHT, WIDTH
+from .zoom_gateway import register_zoom
 
 # the red recording dot, used as the browser tab icon
 FAVICON = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
@@ -27,6 +29,9 @@ def create_app(store: ConfigStore, manager: RecordingManager, monitor: Monitor,
                history: HistoryStore, storage: Storage) -> Flask:
     app = Flask(__name__)
     init_auth(app, store.path.parent)
+    zoom_enabled = register_zoom(app)
+    if zoom_enabled:
+        app.config["RECORDER_NAME"] = "Recorder"
 
     def send_download(f: Path):
         """Serve a recordings file as a download (supports resume / range requests)."""
@@ -36,7 +41,8 @@ def create_app(store: ConfigStore, manager: RecordingManager, monitor: Monitor,
 
     @app.get("/")
     def index():
-        return render_template("index.html", auth=app.config["AUTH_ENABLED"])
+        return render_template("index.html", auth=app.config["AUTH_ENABLED"], zoom_enabled=zoom_enabled,
+                               zoom_base="/api/zoom", width=WIDTH, height=HEIGHT)
 
     @app.get("/healthz")
     def healthz():

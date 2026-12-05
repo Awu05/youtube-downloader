@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Zoom Recorder</title>
+<style>
+  :root { --bg:#f6f6f4; --card:#fff; --text:#1c1c1a; --muted:#6b6b66; --line:#e3e3de; --accent:#d8322b; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#141413; --card:#1e1e1c; --text:#ecebe6; --muted:#9a9a93; --line:#2e2e2b; }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.45 system-ui,sans-serif; color:var(--text); background:var(--bg); }
+  main { max-width:960px; margin:auto; padding:24px 16px 48px; }
+  header { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:20px; }
+  header h1 { margin:0; font-size:22px; }
+  .card { padding:14px 16px; border:1px solid var(--line); border-radius:10px; background:var(--card); }
+  button, select {
+    padding:9px 14px; border:1px solid var(--line); border-radius:7px;
+    color:inherit; background:var(--card); font:inherit;
+  }
+  button { cursor:pointer; white-space:nowrap; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:white; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Zoom Recorder</h1>
+    <form action="/logout" method="post"><button>Sign out</button></form>
+  </header>
+  <div class="card">
+    {% include "zoom_panel.html" %}
+  </div>
+</main>
+</body>
+</html>

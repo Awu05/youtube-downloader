@@ -6,3 +6,4 @@ build
 recordings
 config
 .env
+**/.env
