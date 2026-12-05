@@ -1,6 +1,6 @@
-name: Publish Docker image
+name: Publish Docker images
 
-# Builds and pushes ghcr.io/<owner>/<repo> for every version tag (v1.2.3).
+# Publishes the dashboard and Zoom worker for every version tag (v1.2.3).
 # Publishing a GitHub release creates its tag, so releases are covered by the tag push;
 # listening to the release event as well would build every version twice.
 on:
@@ -19,12 +19,23 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - suffix: ""
+            dockerfile: Dockerfile
+            cache: dashboard
+          - suffix: "-zoom"
+            dockerfile: zoom-service/Dockerfile
+            cache: zoom
     steps:
       - name: Check out
         uses: actions/checkout@v4
 
       - name: Image name (registry names must be lowercase)
-        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+        env:
+          IMAGE_SUFFIX: ${{ matrix.suffix }}
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}${IMAGE_SUFFIX}" >> "$GITHUB_ENV"
 
       - name: Set up QEMU (for arm64 builds)
         uses: docker/setup-qemu-action@v3
@@ -58,9 +69,10 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
+          file: ${{ matrix.dockerfile }}
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=${{ matrix.cache }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.cache }}

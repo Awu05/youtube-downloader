@@ -1,0 +1,90 @@
+services:
+  ytrec:
+    image: "${YTREC_IMAGE:-ghcr.io/awu05/youtube-downloader:${YTREC_TAG:-latest}}"
+    restart: unless-stopped
+    depends_on:
+      - zoom-recorder
+    ports:
+      - "${YTREC_PORT:-8765}:8765"
+    environment:
+      YTREC_PASSWORD: "${YTREC_PASSWORD:?Set YTREC_PASSWORD in the stack environment}"
+      YTREC_SECURE_COOKIES: "${YTREC_SECURE_COOKIES:-0}"
+      TZ: "${TZ:-UTC}"
+      ZOOM_SERVICE_URL: http://zoom-recorder:8766
+      ZOOM_TOKEN_FILE: /run/zoom-auth/token
+    networks:
+      - dashboard
+    volumes:
+      - dashboard-config:/config
+      - &recordings-bind
+        type: bind
+        source: "${PORTAINER_RECORDINGS_DIR:?Set PORTAINER_RECORDINGS_DIR to a dedicated absolute path on the Docker host}"
+        target: /recordings
+        bind:
+          create_host_path: true
+      - zoom-auth:/run/zoom-auth
+    tmpfs:
+      - /recordings/zoom-recordings:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8765/healthz', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    stop_signal: SIGINT
+    stop_grace_period: 30s
+
+  zoom-recorder:
+    image: "${ZOOM_IMAGE:-ghcr.io/awu05/youtube-downloader-zoom:${YTREC_TAG:-latest}}"
+    init: true
+    restart: unless-stopped
+    depends_on:
+      recordings-init:
+        condition: service_completed_successfully
+    shm_size: 512m
+    stop_grace_period: 25s
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+      - "seccomp=${ZOOM_SECCOMP_PROFILE:-./zoom-service/chromium-seccomp.json}"
+    environment:
+      ZOOM_TOKEN_FILE: /run/zoom-auth/token
+      ZOOM_ENCODER: "${ZOOM_ENCODER:-auto}"
+      TZ: "${TZ:-UTC}"
+    networks:
+      - dashboard
+    volumes:
+      - zoom-auth:/run/zoom-auth:ro
+      - zoom-settings:/data
+      - type: bind
+        source: "${PORTAINER_RECORDINGS_DIR:?Set PORTAINER_RECORDINGS_DIR to a dedicated absolute path on the Docker host}/zoom-recordings"
+        target: /recordings
+        bind:
+          create_host_path: true
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8766/healthz', timeout=4)"]
+      start_period: 15s
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  recordings-init:
+    image: busybox:1.37
+    network_mode: none
+    command:
+      - sh
+      - -ec
+      - |
+        test ! -L /recordings/zoom-recordings
+        mkdir -p /recordings/zoom-recordings
+        chown 10001:10001 /recordings/zoom-recordings
+    volumes:
+      - *recordings-bind
+
+networks:
+  dashboard:
+
+volumes:
+  dashboard-config:
+  zoom-auth:
+  zoom-settings:

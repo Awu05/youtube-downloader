@@ -1,0 +1,12 @@
+services:
+  zoom-recorder:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    environment:
+      NVIDIA_DRIVER_CAPABILITIES: compute,video,utility
+      ZOOM_ENCODER: nvenc

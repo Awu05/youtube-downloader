@@ -1,8 +1,8 @@
 # ytrec — YouTube live recorder & downloader
 
 Record YouTube live streams (on demand, or automatically whenever a watched
-channel goes live) and download regular videos/playlists as **video** or
-**audio only**. Comes with a web dashboard and a CLI. Built on
+channel goes live), download regular videos/playlists as **video** or
+**audio only**, and record Zoom calls from the web dashboard. Built on
 [yt-dlp](https://github.com/yt-dlp/yt-dlp) + ffmpeg.
 
 ## Install
@@ -22,20 +22,56 @@ pip install -U yt-dlp
 
 ## Run it on a home server (Docker)
 
-Prebuilt images for amd64 and arm64 are published to
-`ghcr.io/awu05/youtube-downloader` for every version tag. On the server you only need
-`docker-compose.yml` and `.env`:
+Clone the repository on your Linux Docker host. Start the main service from
+the repository root. Compose starts its Zoom worker automatically.
 
 ```bash
 cp .env.example .env                  # then set YTREC_PASSWORD (and TZ, paths) in .env
-docker compose pull                   # get the published image
-docker compose up -d --no-build       # dashboard at http://<server-ip>:8765
+docker compose up -d --build ytrec    # dashboard at http://<server-ip>:8765
 docker compose logs -f                # follow logs
 docker compose down                   # stop (in-progress recordings are finalised)
 ```
 
-To update: `docker compose pull && docker compose up -d --no-build`. To build from source
-instead, use `docker compose up -d --build`.
+After updating the checkout, rerun `docker compose up -d --build ytrec`.
+
+### Deploy with Portainer
+
+1. On a Linux **Docker Standalone** endpoint, open **Stacks → Add stack → Git repository**.
+2. Select the repository and branch containing this code. Set the Compose path to
+   [`docker-compose.portainer.yml`](docker-compose.portainer.yml).
+3. Under **Environment variables**, set `YTREC_PASSWORD` for the dashboard login.
+   Set `PORTAINER_RECORDINGS_DIR` to a dedicated absolute directory on the Docker host,
+   such as `/srv/ytrec/recordings`. Optionally set `YTREC_PORT` and `TZ`, or pin both
+   images to the same published version with `YTREC_TAG`.
+4. Deploy the stack and open `http://<server-ip>:8765` or your configured port.
+   The **Record Zoom** tab uses the same login.
+
+The stack uses prebuilt dashboard and Zoom images. Publish both from the same revision
+using the workflow below, or load compatible images onto the Docker endpoint and set
+`YTREC_IMAGE` and `ZOOM_IMAGE` to their names. For private packages, configure GHCR
+credentials in Portainer. YouTube downloads go into `downloads/` and Zoom recordings go
+into `zoom-recordings/` under `PORTAINER_RECORDINGS_DIR`. Settings stay in named volumes.
+If you used the previous Portainer stack, its recordings stay in the old
+`dashboard-recordings` volume. Stop the stack before copying those files to the new folder.
+
+To build the images directly on the Docker endpoint, run these commands from the
+repository root, then use the two resulting image names in Portainer:
+
+```bash
+docker build -t local/ytrec:portainer .
+docker build -f zoom-service/Dockerfile -t local/ytrec-zoom:portainer .
+```
+
+Git deployment places the Chromium seccomp profile alongside the Compose file.
+For **Upload** or **Web editor**, make
+[`zoom-service/chromium-seccomp.json`](zoom-service/chromium-seccomp.json) available
+to the Portainer process and set `ZOOM_SECCOMP_PROFILE` to that absolute path.
+The Docker host needs unprivileged user namespaces for Chromium.
+[Portainer stack documentation](https://docs.portainer.io/user/docker/stacks/add)
+
+For GPU encoding with Git deployment, add `zoom-service/compose.nvidia.yaml` or
+`zoom-service/compose.vaapi.yaml` under **Additional paths** and follow the
+[GPU setup instructions](zoom-service/README.md#recording-quality-and-gpu-setup).
 
 ### Publishing a new version
 
@@ -45,8 +81,9 @@ Push a version tag (or publish a GitHub release, which creates one):
 git tag v1.0.0 && git push origin v1.0.0
 ```
 
-The *Publish Docker image* workflow then builds and pushes `1.0.0`, `1.0`, `1` and `latest`.
-Pre-release tags like `v1.1.0-rc.1` get only their own tag, not `latest`.
+The *Publish Docker images* workflow publishes the dashboard and the `-zoom` worker image
+to GHCR with the same `1.0.0`, `1.0`, `1` and `latest` tags. Pre-release tags such as
+`v1.1.0-rc.1` get their own version tag without changing `latest`.
 
 - **Login**: the dashboard asks for `YTREC_PASSWORD`. Sessions last 30 days; use *Sign out* to end one.
 - **Auto-download**: when a recording or download finishes, an open dashboard tab saves the file to
@@ -62,7 +99,7 @@ Pre-release tags like `v1.1.0-rc.1` get only their own tag, not `latest`.
 |------------------------|----------------|-----------------------------------------------------------|
 | `YTREC_PASSWORD`       | (required)     | dashboard password                                        |
 | `YTREC_PORT`           | `8765`         | port on the server                                        |
-| `RECORDINGS_DIR`       | `./recordings` | where recordings/downloads are kept (until cleaned up)    |
+| `RECORDINGS_DIR`       | `./recordings` | common folder for YouTube downloads and Zoom recordings   |
 | `CONFIG_DIR`           | `./config`     | `config.json`, `history.json`, login secret, `cookies.txt` |
 | `TZ`                   | `UTC`          | time zone for timestamps, e.g. `America/New_York`         |
 | `YTREC_SECURE_COOKIES` | `0`            | set to `1` when serving over HTTPS                        |
@@ -96,6 +133,35 @@ YTREC_PASSWORD=secret ytrec serve   # http://127.0.0.1:8765 (no login if YTREC_P
   - "Whole playlist" downloads every item into a folder named after the playlist
 - **Watched channels**: add channels and they are recorded automatically when they go live.
 - **Settings**: output folder, check interval, live quality/container, record-from-start, cookies file.
+
+### Record a Zoom meeting
+
+1. Sign in to the main dashboard on port `8765` and select **Record Zoom**.
+2. Paste the invite and click **Join automatically**, or set a **Join time** and click
+   **Schedule join**. The date and time use your dashboard browser's time zone.
+3. Select **Record on join** if you have permission and want unattended recording.
+   For manual capture, click **Start recording** after joining. Use **Stop and save**
+   and then **Download** or **Delete** under **Recordings**.
+
+Use the preview for sign-in, verification, or prompts automation cannot complete.
+Zoom's waiting-room and browser-join settings still apply. Scheduled joins survive a
+restart. If the worker is busy or offline, it can still join within ten minutes after
+the scheduled time.
+
+Compose starts the Zoom worker with `ytrec`. It uses the main dashboard login
+and runs on Docker's private network.
+Zoom files go in `zoom-recordings/` under `RECORDINGS_DIR` or
+`PORTAINER_RECORDINGS_DIR`. Manage Zoom files from **Record Zoom**. YouTube cleanup and **Delete all**
+only see the YouTube files. A one-time setup service prepares the Zoom folder at startup.
+
+Existing Zoom files stay in their original Docker volume. To bring them into the
+dashboard, stop the recorder and copy the saved MKVs into the new `zoom-recordings/`
+folder.
+
+The Docker host must allow unprivileged user namespaces for Chromium. For GPU setup,
+see the [Zoom recorder guide](zoom-service/README.md#recording-quality-and-gpu-setup). Run the appropriate override
+from the repository root, for example
+`docker compose -f docker-compose.yml -f zoom-service/compose.nvidia.yaml up -d --build ytrec`.
 
 ## CLI
 

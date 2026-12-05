@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>YouTube Recorder</title>
+<title>{{ config.get('RECORDER_NAME', 'YouTube Recorder') }}</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <style>
   :root { --bg:#f6f6f4; --card:#fff; --text:#1c1c1a; --muted:#6b6b66; --line:#e3e3de;
@@ -42,7 +42,7 @@
   .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:12px; }
   label { font-size:13px; color:var(--muted); display:flex; flex-direction:column; gap:4px; }
   label.check { flex-direction:row; align-items:center; gap:8px; color:var(--text); }
-  .tabs { display:flex; gap:4px; margin-bottom:12px; }
+  .tabs { display:flex; flex-wrap:wrap; gap:4px; margin-bottom:12px; }
   .tabs button { border:0; background:transparent; color:var(--muted); font-weight:600; padding:6px 12px; }
   .tabs button.on { background:var(--bg); color:var(--text); }
   .pane[hidden] { display:none; }
@@ -95,13 +95,14 @@
 <body>
 <main>
   <header class="top">
-    <h1><span class="dot"></span>YouTube Recorder</h1>
+    <h1><span class="dot"></span>{{ config.get('RECORDER_NAME', 'YouTube Recorder') }}</h1>
     {% if auth %}<form method="post" action="/logout"><button class="small">Sign out</button></form>{% endif %}
   </header>
 
   <div class="card">
     <div class="tabs">
       <button type="button" data-tab="live" class="on">Record live</button>
+      {% if zoom_enabled %}<button type="button" data-tab="zoom">Record Zoom</button>{% endif %}
       <button type="button" data-tab="dl">Download video / audio</button>
     </div>
     <form class="pane" id="recForm" data-pane="live">
@@ -161,6 +162,11 @@
       </div>
       <div class="meta err" id="recErr"></div>
     </form>
+    {% if zoom_enabled %}
+    <div class="pane" data-pane="zoom" hidden>
+      {% include "zoom_panel.html" %}
+    </div>
+    {% endif %}
     <form class="pane" id="dlForm" data-pane="dl" hidden>
       <div class="row">
         <input type="text" id="dlUrl" placeholder="Paste a YouTube video or playlist URL">

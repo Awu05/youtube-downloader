@@ -1,0 +1,8 @@
+services:
+  zoom-recorder:
+    devices:
+      - "${ZOOM_RENDER_DEVICE:-/dev/dri/renderD128}:/dev/dri/renderD128"
+    group_add:
+      - "${ZOOM_RENDER_GID:?Set ZOOM_RENDER_GID to the render device group ID}"
+    environment:
+      ZOOM_ENCODER: vaapi
