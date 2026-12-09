@@ -7,6 +7,7 @@
     flex:1; min-width:140px; padding:9px 11px; border:1px solid var(--line); border-radius:7px;
     background:var(--bg); color:var(--text); font:inherit;
   }
+  #zoom-panel input[type=datetime-local] { color-scheme:light dark; cursor:pointer; }
   #zoom-panel button:disabled { cursor:default; opacity:.5; }
   #zoom-panel #zoom-browser {
     width:100%; height:auto; display:block; aspect-ratio:16/9; margin:12px 0;
@@ -246,6 +247,9 @@ $("join").onsubmit = async e => {
   }
 };
 $("at").oninput = render;
+$("at").onclick = e => {
+  try { e.currentTarget.showPicker?.(); } catch { /* browser refused; the field stays typeable */ }
+};
 $("permission").onchange = render;
 $("record").onclick = () => change(`/session/${current.session}/record`, "POST", {
   permission: $("permission").checked, minutes: Number($("duration").value)
