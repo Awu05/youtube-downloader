@@ -40,8 +40,8 @@ After updating the checkout, rerun `docker compose up -d --build ytrec`.
 2. Select the repository and branch containing this code. Set the Compose path to
    [`docker-compose.portainer.yml`](docker-compose.portainer.yml).
 3. Under **Environment variables**, set `YTREC_PASSWORD` for the dashboard login.
-   Set `PORTAINER_RECORDINGS_DIR` to a dedicated absolute directory on the Docker host,
-   such as `/srv/ytrec/recordings`. Optionally set `YTREC_PORT` and `TZ`, or pin both
+   Set `PORTAINER_DATA_DIR` to a dedicated absolute directory on the Docker host,
+   such as `/srv/ytrec`. Optionally set `YTREC_PORT` and `TZ`, or pin both
    images to the same published version with `YTREC_TAG`.
 4. Deploy the stack and open `http://<server-ip>:8765` or your configured port.
    The **Record Zoom** tab uses the same login.
@@ -49,10 +49,14 @@ After updating the checkout, rerun `docker compose up -d --build ytrec`.
 The stack uses prebuilt dashboard and Zoom images. Publish both from the same revision
 using the workflow below, or load compatible images onto the Docker endpoint and set
 `YTREC_IMAGE` and `ZOOM_IMAGE` to their names. For private packages, configure GHCR
-credentials in Portainer. YouTube downloads go into `downloads/` and Zoom recordings go
-into `zoom-recordings/` under `PORTAINER_RECORDINGS_DIR`. Settings stay in named volumes.
-If you used the previous Portainer stack, its recordings stay in the old
-`dashboard-recordings` volume. Stop the stack before copying those files to the new folder.
+credentials in Portainer. Everything the stack keeps lives under `PORTAINER_DATA_DIR`:
+`config/` holds the dashboard settings, `zoom-settings/` holds the Zoom schedule,
+`zoom-auth/` holds the token the dashboard uses to reach the Zoom worker, and
+`recordings/` holds YouTube downloads in `downloads/` and Zoom recordings in
+`zoom-recordings/`. If you used an earlier Portainer stack, its settings stay in the old
+`dashboard-config` and `zoom-settings` volumes, and its recordings stay in
+`PORTAINER_RECORDINGS_DIR` or the `dashboard-recordings` volume. Stop the stack before
+copying those files into the new folders.
 
 To build the images directly on the Docker endpoint, run these commands from the
 repository root, then use the two resulting image names in Portainer:
@@ -66,6 +70,9 @@ Git deployment places the Chromium seccomp profile alongside the Compose file.
 For **Upload** or **Web editor**, make
 [`zoom-service/chromium-seccomp.json`](zoom-service/chromium-seccomp.json) available
 to the Portainer process and set `ZOOM_SECCOMP_PROFILE` to that absolute path.
+Keep it outside `recordings/`, where the dashboard would list and clean it up as a
+recording file. Portainer reads the profile from inside its own container, so mount that
+folder into Portainer at the same path it has on the host.
 The Docker host needs unprivileged user namespaces for Chromium.
 [Portainer stack documentation](https://docs.portainer.io/user/docker/stacks/add)
 
@@ -150,8 +157,8 @@ the scheduled time.
 
 Compose starts the Zoom worker with `ytrec`. It uses the main dashboard login
 and runs on Docker's private network.
-Zoom files go in `zoom-recordings/` under `RECORDINGS_DIR` or
-`PORTAINER_RECORDINGS_DIR`. Manage Zoom files from **Record Zoom**. YouTube cleanup and **Delete all**
+Zoom files go in `zoom-recordings/` under `RECORDINGS_DIR`, or under
+`PORTAINER_DATA_DIR/recordings` for Portainer. Manage Zoom files from **Record Zoom**. YouTube cleanup and **Delete all**
 only see the YouTube files. A one-time setup service prepares the Zoom folder at startup.
 
 Existing Zoom files stay in their original Docker volume. To bring them into the

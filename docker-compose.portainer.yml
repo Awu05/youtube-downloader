@@ -3,7 +3,10 @@ services:
     image: "${YTREC_IMAGE:-ghcr.io/awu05/youtube-downloader:${YTREC_TAG:-latest}}"
     restart: unless-stopped
     depends_on:
-      - zoom-recorder
+      data-init:
+        condition: service_completed_successfully
+      zoom-recorder:
+        condition: service_started
     ports:
       - "${YTREC_PORT:-8765}:8765"
     environment:
@@ -15,14 +18,21 @@ services:
     networks:
       - dashboard
     volumes:
-      - dashboard-config:/config
-      - &recordings-bind
-        type: bind
-        source: "${PORTAINER_RECORDINGS_DIR:?Set PORTAINER_RECORDINGS_DIR to a dedicated absolute path on the Docker host}"
+      - type: bind
+        source: "${PORTAINER_DATA_DIR:?Set PORTAINER_DATA_DIR to a dedicated absolute path on the Docker host}/config"
+        target: /config
+        bind:
+          create_host_path: true
+      - type: bind
+        source: "${PORTAINER_DATA_DIR:?Set PORTAINER_DATA_DIR to a dedicated absolute path on the Docker host}/recordings"
         target: /recordings
         bind:
           create_host_path: true
-      - zoom-auth:/run/zoom-auth
+      - type: bind
+        source: "${PORTAINER_DATA_DIR:?Set PORTAINER_DATA_DIR to a dedicated absolute path on the Docker host}/zoom-auth"
+        target: /run/zoom-auth
+        bind:
+          create_host_path: true
     tmpfs:
       - /recordings/zoom-recordings:ro
     healthcheck:
@@ -38,7 +48,7 @@ services:
     init: true
     restart: unless-stopped
     depends_on:
-      recordings-init:
+      data-init:
         condition: service_completed_successfully
     shm_size: 512m
     stop_grace_period: 25s
@@ -54,10 +64,19 @@ services:
     networks:
       - dashboard
     volumes:
-      - zoom-auth:/run/zoom-auth:ro
-      - zoom-settings:/data
       - type: bind
-        source: "${PORTAINER_RECORDINGS_DIR:?Set PORTAINER_RECORDINGS_DIR to a dedicated absolute path on the Docker host}/zoom-recordings"
+        source: "${PORTAINER_DATA_DIR:?Set PORTAINER_DATA_DIR to a dedicated absolute path on the Docker host}/zoom-auth"
+        target: /run/zoom-auth
+        read_only: true
+        bind:
+          create_host_path: true
+      - type: bind
+        source: "${PORTAINER_DATA_DIR:?Set PORTAINER_DATA_DIR to a dedicated absolute path on the Docker host}/zoom-settings"
+        target: /data
+        bind:
+          create_host_path: true
+      - type: bind
+        source: "${PORTAINER_DATA_DIR:?Set PORTAINER_DATA_DIR to a dedicated absolute path on the Docker host}/recordings/zoom-recordings"
         target: /recordings
         bind:
           create_host_path: true
@@ -68,23 +87,24 @@ services:
       timeout: 5s
       retries: 3
 
-  recordings-init:
+  data-init:
     image: busybox:1.37
     network_mode: none
     command:
       - sh
       - -ec
       - |
-        test ! -L /recordings/zoom-recordings
-        mkdir -p /recordings/zoom-recordings
-        chown 10001:10001 /recordings/zoom-recordings
+        for dir in config zoom-auth zoom-settings recordings recordings/zoom-recordings; do
+          test ! -L "/appdata/$$dir"
+          mkdir -p "/appdata/$$dir"
+        done
+        chown 10001:10001 /appdata/zoom-settings /appdata/recordings/zoom-recordings
     volumes:
-      - *recordings-bind
+      - type: bind
+        source: "${PORTAINER_DATA_DIR:?Set PORTAINER_DATA_DIR to a dedicated absolute path on the Docker host}"
+        target: /appdata
+        bind:
+          create_host_path: true
 
 networks:
   dashboard:
-
-volumes:
-  dashboard-config:
-  zoom-auth:
-  zoom-settings:
