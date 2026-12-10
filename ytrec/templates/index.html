@@ -45,6 +45,12 @@
   .tabs { display:flex; flex-wrap:wrap; gap:4px; margin-bottom:12px; }
   .tabs button { border:0; background:transparent; color:var(--muted); font-weight:600; padding:6px 12px; }
   .tabs button.on { background:var(--bg); color:var(--text); }
+  .tabs button.recording::before {
+    content:""; display:inline-block; width:8px; height:8px; margin-right:6px; border-radius:50%;
+    background:var(--accent); vertical-align:1px; animation:rec-pulse 1.6s ease-in-out infinite;
+  }
+  @keyframes rec-pulse { 50% { opacity:.35; } }
+  @media (prefers-reduced-motion: reduce) { .tabs button.recording::before { animation:none; } }
   .pane[hidden] { display:none; }
   .opts { display:flex; flex-wrap:wrap; gap:14px; align-items:center; margin-top:10px; font-size:14px; }
   .opts select { flex:0 1 auto; padding:6px 9px; }
@@ -277,6 +283,12 @@ function setDlMode(mode) {
 }
 document.querySelectorAll("#dlMode button").forEach(b => b.onclick = () => setDlMode(b.dataset.mode));
 setDlMode("video");
+document.addEventListener("zoom-recording", e => {
+  const tab = document.querySelector('.tabs [data-tab="zoom"]');
+  tab.classList.toggle("recording", e.detail);
+  tab.title = e.detail ? "A Zoom recording is in progress" : "";
+  tab.setAttribute("aria-label", e.detail ? "Record Zoom (recording in progress)" : "Record Zoom");
+});
 document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => {
   document.querySelectorAll(".tabs button").forEach(x => x.classList.toggle("on", x === b));
   document.querySelectorAll(".pane").forEach(p => p.hidden = p.dataset.pane !== b.dataset.tab);

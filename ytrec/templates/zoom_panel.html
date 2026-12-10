@@ -9,6 +9,19 @@
   }
   #zoom-panel input[type=datetime-local] { color-scheme:light dark; cursor:pointer; }
   #zoom-panel button:disabled { cursor:default; opacity:.5; }
+  #zoom-panel button.zoom-entry {
+    padding:0; border:0; background:none; color:inherit; font:inherit; text-align:left;
+    cursor:pointer; text-decoration:underline dotted; text-underline-offset:3px;
+    white-space:normal; overflow-wrap:anywhere; min-width:0;
+  }
+  #zoom-panel dialog {
+    width:min(560px, calc(100vw - 32px)); padding:4px 18px 16px; border:1px solid var(--line);
+    border-radius:10px; background:var(--card); color:var(--text);
+  }
+  #zoom-panel dialog::backdrop { background:rgb(0 0 0 / .5); }
+  #zoom-panel #zoom-edit .row + .row { margin-top:8px; }
+  #zoom-panel #zoom-editError { color:var(--accent); }
+  #zoom-panel #zoom-editError:empty { display:none; }
   #zoom-panel #zoom-browser {
     width:100%; height:auto; display:block; aspect-ratio:16/9; margin:12px 0;
     border-radius:8px; background:#171a20;
@@ -60,6 +73,35 @@
       <ul id="zoom-scheduled"></ul>
       <p id="zoom-scheduleNotice" class="secondary" role="status"></p>
     </div>
+    <dialog id="zoom-editDialog" aria-labelledby="zoom-editTitle">
+      <form id="zoom-edit">
+        <h2 id="zoom-editTitle">Edit scheduled join</h2>
+        <div class="row">
+          <label for="zoom-editAt">Join time</label>
+          <input id="zoom-editAt" type="datetime-local" required>
+        </div>
+        <div class="row">
+          <label for="zoom-editInvite">New invite link</label>
+          <input id="zoom-editInvite" type="url" autocomplete="off" maxlength="4096" placeholder="Leave blank to keep the current link">
+        </div>
+        <div class="row">
+          <label for="zoom-editName">Display name</label>
+          <input id="zoom-editName" type="text" maxlength="64" placeholder="Meeting Recorder">
+          <label for="zoom-editPasscode">New passcode</label>
+          <input id="zoom-editPasscode" type="password" maxlength="128" autocomplete="off" placeholder="Leave blank to keep">
+        </div>
+        <p class="secondary">An invite for a different meeting doesn't keep the saved passcode.</p>
+        <div class="row">
+          <label><input id="zoom-editClearPasscode" type="checkbox"> Remove the saved passcode</label>
+          <label><input id="zoom-editRecord" type="checkbox"> Record on join (I have permission)</label>
+        </div>
+        <p id="zoom-editError" role="alert"></p>
+        <div class="row">
+          <button class="primary" id="zoom-editSave">Save changes</button>
+          <button type="button" id="zoom-editClose">Close</button>
+        </div>
+      </form>
+    </dialog>
     <div id="zoom-sessionPanel" hidden>
       <img id="zoom-browser" tabindex="0" width="{{ width }}" height="{{ height }}" alt="Interactive view of the server browser. Press Escape to return to the dashboard controls." hidden>
       <form id="zoom-sendText" class="row">
@@ -99,7 +141,7 @@ const keys = {
   ArrowLeft: "Left", ArrowRight: "Right", ArrowUp: "Up", ArrowDown: "Down",
   Home: "Home", End: "End", PageUp: "Page_Up", PageDown: "Page_Down"
 };
-let current = {}, pending = false, inputQueue = Promise.resolve(), previewURL = "", wheelAt = 0, connected = false;
+let current = {}, pending = false, announcedRecording = false, inputQueue = Promise.resolve(), previewURL = "", wheelAt = 0, connected = false;
 $("timeZone").textContent = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 async function request(path, method = "GET", body) {
@@ -131,19 +173,34 @@ function render() {
   $("record").disabled = pending || !$("permission").checked;
   $("record").hidden = recording;
   $("stop").hidden = !recording;
-  $("stop").disabled = $("leave").disabled = pending;
+  $("stop").disabled = $("leave").disabled = $("editSave").disabled = $("editClose").disabled = pending;
+  $("editPasscode").disabled = $("editClearPasscode").checked;
   $("status").textContent = !connected ? "" : recording
-    ? `${current.message || `Recording with ${current.encoder} H.264.`} You can close this dashboard.`
+    ? `● Recording ${elapsed(current.recording_for)}. ${current.message || `Using ${current.encoder} H.264.`} You can close this dashboard.`
     : current.saving ? "Saving recording segments to the server."
     : current.message || current.join_status || (active ? "Use the preview to finish joining Zoom before recording." : "");
+  if (recording !== announcedRecording) {
+    announcedRecording = recording;
+    panel.dispatchEvent(new CustomEvent("zoom-recording", {bubbles: true, detail: recording}));
+  }
+}
+
+function elapsed(seconds) {
+  const total = Math.floor(seconds || 0);
+  const minutes = String(Math.floor(total / 60) % 60).padStart(2, "0"), secs = String(total % 60).padStart(2, "0");
+  return `${Math.floor(total / 3600)}:${minutes}:${secs}`;
 }
 
 function renderSchedule(entries, notice) {
   $("schedulePanel").hidden = !entries.length && !notice;
   $("scheduleNotice").textContent = notice || "";
   $("scheduled").replaceChildren(...entries.map(entry => {
-    const row = document.createElement("li"), title = document.createElement("span"), cancel = document.createElement("button");
+    const row = document.createElement("li"), title = document.createElement("button"), cancel = document.createElement("button");
+    title.type = "button";
+    title.className = "zoom-entry";
+    title.title = "Edit this join";
     title.textContent = `Meeting ${entry.meeting} · ${new Date(entry.at * 1000).toLocaleString()}${entry.record ? " · Auto record" : ""}`;
+    title.onclick = () => openEdit(entry);
     cancel.textContent = "Cancel";
     cancel.onclick = () => change(`/schedule/${entry.id}`, "DELETE", {});
     row.append(title, cancel);
@@ -211,10 +268,10 @@ async function loadFiles() {
   }));
 }
 
-async function change(path, method, body) {
+async function change(path, method, body, errorTarget = error) {
   if (pending) return;
   pending = true;
-  error.textContent = "";
+  errorTarget.textContent = "";
   render();
   try {
     await request(path, method, body);
@@ -222,7 +279,7 @@ async function change(path, method, body) {
     await loadFiles();
     return true;
   } catch (e) {
-    error.textContent = e.message;
+    errorTarget.textContent = e.message;
   } finally {
     pending = false;
     render();
@@ -247,9 +304,51 @@ $("join").onsubmit = async e => {
   }
 };
 $("at").oninput = render;
-$("at").onclick = e => {
-  try { e.currentTarget.showPicker?.(); } catch { /* browser refused; the field stays typeable */ }
+for (const input of panel.querySelectorAll("input[type=datetime-local]")) {
+  input.onclick = () => {
+    try { input.showPicker?.(); } catch { /* browser refused; the field stays typeable */ }
+  };
+}
+
+const editDialog = $("editDialog");
+let editing = null;
+
+function localInputValue(seconds) {
+  const date = new Date(seconds * 1000);
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+}
+
+function openEdit(entry) {
+  if (pending) return;
+  editing = entry;
+  $("editTitle").textContent = `Edit join for meeting ${entry.meeting}`;
+  $("editAt").value = localInputValue(entry.at);
+  $("editName").value = entry.name;
+  $("editInvite").value = $("editPasscode").value = $("editError").textContent = "";
+  $("editClearPasscode").checked = false;
+  $("editRecord").checked = entry.record;
+  render();
+  editDialog.showModal();
+}
+
+$("edit").onsubmit = async e => {
+  e.preventDefault();
+  const changes = {};
+  if ($("editAt").value !== localInputValue(editing.at)) changes.at = new Date($("editAt").value).getTime() / 1000;
+  if ($("editInvite").value.trim()) changes.url = $("editInvite").value.trim();
+  if ($("editName").value.trim() !== editing.name) changes.name = $("editName").value;
+  if ($("editClearPasscode").checked) changes.passcode = "";
+  else if ($("editPasscode").value) changes.passcode = $("editPasscode").value;
+  if ($("editRecord").checked !== editing.record) changes.record = changes.permission = $("editRecord").checked;
+  if (!Object.keys(changes).length) return editDialog.close();
+  const saved = await change(`/schedule/${editing.id}`, "PATCH", changes, $("editError"));
+  if (saved) editDialog.close();
+  // the browser can force the dialog shut mid-save; don't let a failure vanish with it
+  else if (!editDialog.open) error.textContent = $("editError").textContent;
 };
+$("editClose").onclick = () => editDialog.close();
+$("editClearPasscode").onchange = render;
+editDialog.addEventListener("cancel", e => { if (pending) e.preventDefault(); });
 $("permission").onchange = render;
 $("record").onclick = () => change(`/session/${current.session}/record`, "POST", {
   permission: $("permission").checked, minutes: Number($("duration").value)
@@ -302,10 +401,12 @@ $("sendText").onsubmit = e => {
 };
 
 async function poll() {
+  // another dashboard tab still checks in, more slowly, so its recording indicator stays current
+  const visible = !pane?.hidden;
   try {
-    if (!pending && !pane?.hidden && !document.hidden) {
+    if (!pending && !document.hidden) {
       await loadState();
-      await updatePreview();
+      if (visible) await updatePreview();
     }
   } catch (e) {
     connected = false;
@@ -313,7 +414,7 @@ async function poll() {
     clearPreview();
     render();
   } finally {
-    setTimeout(poll, current.session ? 700 : 1800);
+    setTimeout(poll, !visible ? 3000 : current.session ? 700 : 1800);
   }
 }
 poll();

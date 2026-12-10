@@ -74,6 +74,11 @@ def join_options(data: dict) -> JoinOptions:
     return JoinOptions(name.strip() or "Meeting Recorder", passcode, record)
 
 
+def check_join_time(at) -> None:
+    if type(at) not in (int, float) or not time.time() < at < 253402300799:
+        raise ServiceError("Choose a future join time.")
+
+
 @dataclass
 class Capture:
     process: subprocess.Popen
@@ -266,12 +271,33 @@ class ZoomRecorder:
 
     def schedule_join(self, url: str, at: float, options: JoinOptions) -> dict:
         invite, name = parse_invite(url)
-        if type(at) not in (int, float) or not time.time() < at < 253402300799:
-            raise ServiceError("Choose a future join time.")
+        check_join_time(at)
         entry = ScheduledJoin(uuid.uuid4().hex, name, at, invite, options)
         with self.lock:
             self.schedule.save({**self.schedule.entries, entry.id: entry})
             self.schedule_notice = ""
+        return entry.summary()
+
+    def edit_join(self, jid: str, changes: dict) -> dict:
+        """Change a pending join. Fields missing from `changes` keep their saved values."""
+        with self.lock:
+            entry = self.schedule.entries.get(jid)
+            if not entry:
+                raise ServiceError("This scheduled join is no longer pending.", 404)
+            url, meeting = parse_invite(changes["url"]) if "url" in changes else (entry.invite, entry.name)
+            if "at" in changes:
+                check_join_time(changes["at"])
+            saved = entry.options
+            options = join_options({
+                "name": changes.get("name", saved.name),
+                # a passcode belongs to one meeting, so a different meeting starts without it
+                "passcode": changes.get("passcode", saved.passcode if meeting == entry.name else ""),
+                "record": changes.get("record", saved.record),
+                # recording that stays on was already permitted when the join was scheduled
+                "permission": changes.get("permission") if "record" in changes else True,
+            })
+            entry = ScheduledJoin(jid, meeting, changes.get("at", entry.at), url, options)
+            self.schedule.save({**self.schedule.entries, jid: entry})
         return entry.summary()
 
     def cancel_join(self, jid: str) -> None:
@@ -489,6 +515,7 @@ class ZoomRecorder:
                 "session": meeting.id if meeting else None,
                 "meeting": meeting.name if meeting else None,
                 "recording": capture.started_at if capture else None,
+                "recording_for": max(0, time.time() - capture.started_at) if capture else None,
                 "encoder": ENCODER_NAMES[capture.encoder] if capture else None,
                 "saving": self.saving,
                 "files_version": self.files_version,
@@ -602,6 +629,10 @@ def create_app(recorder: ZoomRecorder, config_dir: Path) -> Flask:
     def schedule_session():
         data = json_body()
         return jsonify(recorder.schedule_join(data.get("url", ""), data.get("at"), join_options(data))), 201
+
+    @app.patch("/api/schedule/<jid>")
+    def edit_scheduled_session(jid):
+        return jsonify(recorder.edit_join(jid, json_body()))
 
     @app.delete("/api/schedule/<jid>")
     def cancel_session(jid):

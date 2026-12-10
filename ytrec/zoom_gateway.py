@@ -14,7 +14,7 @@ from flask import Flask, Response, abort, jsonify, request
 ROUTES = (
     (r"state|files", {"GET"}, "application/json"),
     (r"session|schedule", {"POST"}, "application/json"),
-    (r"schedule/[0-9a-f]{32}", {"DELETE"}, "application/json"),
+    (r"schedule/[0-9a-f]{32}", {"PATCH", "DELETE"}, "application/json"),
     (r"session/[0-9a-f]{32}", {"DELETE"}, "application/json"),
     (r"session/[0-9a-f]{32}/(?:input|record|stop)", {"POST"}, "application/json"),
     (r"session/[0-9a-f]{32}/preview", {"GET"}, "image/jpeg"),
@@ -62,7 +62,7 @@ def register_zoom(app: Flask) -> bool:
     if not re.fullmatch(r"[0-9a-f]{64}", token):
         raise ValueError("The Zoom worker token file is invalid.")
 
-    @app.route("/api/zoom/<path:resource>", methods=["GET", "POST", "DELETE"])
+    @app.route("/api/zoom/<path:resource>", methods=["GET", "POST", "PATCH", "DELETE"])
     def zoom_request(resource):
         method = "GET" if request.method == "HEAD" else request.method
         route = next((item for item in ROUTES if re.fullmatch(item[0], resource)), None)

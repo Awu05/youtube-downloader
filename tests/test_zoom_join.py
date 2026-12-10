@@ -51,6 +51,74 @@ class ZoomJoinTests(unittest.TestCase):
         self.assertEqual(200, self.client.delete(f"/api/schedule/{jid}", headers=self.headers, json={}).status_code)
         self.assertEqual([], self.recorder.state()["scheduled"])
 
+    def schedule(self, **fields):
+        response = self.client.post("/api/schedule", headers=self.headers, json={
+            "url": INVITE, "at": time.time() + 60, "passcode": "old-pass", "name": "Old Name", **fields,
+        })
+        self.assertEqual(201, response.status_code)
+        return response.get_json()
+
+    def edit(self, jid, **fields):
+        return self.client.patch(f"/api/schedule/{jid}", headers=self.headers, json=fields)
+
+    def test_editing_a_join_changes_only_the_given_fields(self):
+        entry = self.schedule()
+        self.assertEqual("Old Name", entry["name"])
+        new_at = time.time() + 3600
+        response = self.edit(entry["id"], at=new_at, name="New Name")
+        self.assertEqual(200, response.status_code)
+        self.assertEqual({**entry, "at": new_at, "name": "New Name"}, response.get_json())
+        saved = ZoomRecorder(self.recorder.output, self.root, config_dir=self.root / "config").schedule.entries
+        self.assertEqual(JoinOptions("New Name", "old-pass", False), saved[entry["id"]].options)
+        self.assertEqual(INVITE, saved[entry["id"]].invite)
+
+    def test_editing_can_replace_the_invite_and_passcode(self):
+        entry = self.schedule()
+        other = "https://zoom.us/j/987654321?pwd=other"
+        self.assertEqual("987654321", self.edit(entry["id"], url=other, passcode="new-pass").get_json()["meeting"])
+        saved = self.recorder.schedule.entries[entry["id"]]
+        self.assertEqual((other, "new-pass"), (saved.invite, saved.options.passcode))
+
+    def test_a_different_meeting_does_not_inherit_the_old_passcode(self):
+        entry = self.schedule()
+        self.edit(entry["id"], url="https://zoom.us/j/123456789?pwd=rotated")
+        self.assertEqual("old-pass", self.recorder.schedule.entries[entry["id"]].options.passcode)
+        self.edit(entry["id"], url="https://zoom.us/j/222222222")
+        self.assertEqual("", self.recorder.schedule.entries[entry["id"]].options.passcode)
+
+    def test_a_saved_passcode_can_be_removed(self):
+        entry = self.schedule()
+        self.assertEqual(200, self.edit(entry["id"], passcode="").status_code)
+        self.assertEqual("", self.recorder.schedule.entries[entry["id"]].options.passcode)
+
+    def test_turning_on_recording_requires_permission_but_keeping_it_does_not(self):
+        entry = self.schedule()
+        self.assertEqual(400, self.edit(entry["id"], record=True).status_code)
+        self.assertFalse(self.recorder.schedule.entries[entry["id"]].options.record)
+        self.assertTrue(self.edit(entry["id"], record=True, permission=True).get_json()["record"])
+        self.assertTrue(self.edit(entry["id"], name="Renamed").get_json()["record"])
+        self.assertFalse(self.edit(entry["id"], record=False).get_json()["record"])
+
+    def test_invalid_edits_leave_the_join_unchanged(self):
+        entry = self.schedule()
+        for fields in ({"at": time.time() - 60}, {"at": "soon"}, {"url": "https://example.com/j/1"}, {"name": "x" * 65}):
+            self.assertEqual(400, self.edit(entry["id"], **fields).status_code, fields)
+        self.assertEqual([entry], self.recorder.state()["scheduled"])
+
+    def test_editing_a_join_that_already_ran_reports_it_is_gone(self):
+        entry = self.schedule()
+        with patch.object(self.recorder, "_open"):
+            self.recorder._run_schedule(entry["at"] + 1)
+        self.assertEqual(404, self.edit(entry["id"], name="Late").status_code)
+        self.assertEqual(404, self.edit(entry["id"], url="https://example.com/j/1").status_code)
+        self.assertEqual([], self.recorder.state()["scheduled"])
+
+    def test_state_reports_how_long_the_recording_has_run(self):
+        self.assertIsNone(self.recorder.state()["recording_for"])
+        capture = Mock(started_at=time.time() - 65, encoder="cpu")
+        self.recorder.meeting = Mock(capture=capture, join_status="")
+        self.assertAlmostEqual(65, self.recorder.state()["recording_for"], delta=2)
+
     def test_auto_record_waits_for_computer_audio(self):
         debugger = Mock()
         debugger.join_step.side_effect = ["waiting", "in-meeting", "joined"]
