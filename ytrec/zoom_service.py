@@ -251,7 +251,9 @@ class ZoomRecorder:
                 "--disable-sync", "--disable-gpu", "--kiosk", "--lang=en-US", f"--window-size={WIDTH},{HEIGHT}",
                 f"--user-data-dir={profile}", f"--app={launch_page.as_uri()}",
             ]
-            if options or saved_profile:
+            # only automated joins get a DevTools pipe: it sets navigator.webdriver, and Google refuses
+            # to sign in such a browser, so a person-driven session must not have one
+            if options:
                 browser, debugger = DevToolsPipe.launch(args, self.env)
             else:
                 browser = self._spawn(args)
@@ -279,7 +281,7 @@ class ZoomRecorder:
             "joining": "Joining Zoom and connecting to computer audio.",
             "in-meeting": "Joined Zoom. Connect to computer audio in the preview.",
             "joined": "Joined Zoom with computer audio.",
-            "signin": "Zoom wants a signed-in account. Sign in through the preview." if options.signed_in
+            "signin": "Zoom wants a signed-in account. Sign in through the preview, or for Google sign-in leave and use Sign in to Zoom." if options.signed_in
             else "This meeting needs a signed-in Zoom account. Schedule it with Join signed in.",
         }.get(step, "Check the browser preview for Zoom’s current status.")
         if step == "signin":
@@ -551,11 +553,14 @@ class ZoomRecorder:
             return
         meeting = self.meeting
         self._finish(meeting)
-        if meeting.saved_profile and meeting.devtools and meeting.browser.poll() is None:
+        if meeting.saved_profile and meeting.browser.poll() is None:
             # a signal kills Chromium before it writes a fresh login to the profile; a normal close saves it
             try:
-                meeting.devtools.call("Browser.close")
-            except (OSError, ValueError):
+                if meeting.devtools:
+                    meeting.devtools.call("Browser.close")
+                else:
+                    self._run(["xdotool", "key", "--clearmodifiers", "ctrl+shift+w"])
+            except (OSError, ValueError, subprocess.SubprocessError):
                 pass  # Chromium can drop the pipe before replying while it shuts down
             try:
                 meeting.browser.wait(timeout=10)

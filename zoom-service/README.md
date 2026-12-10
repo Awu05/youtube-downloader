@@ -82,7 +82,8 @@ Some meetings only admit signed-in Zoom users. Click **Sign in to Zoom**, sign i
 preview with any method Zoom offers, tick **Stay signed in** if Zoom shows it, then click **Done**. The worker keeps that browser profile
 in `/data/zoom-profile` and opens it for joins marked **Join signed in**, whether automatic,
 manual or scheduled. If Zoom has signed the profile out, the join stops at Zoom's sign-in page
-and asks you to sign in through the preview. The server browser has no toolbar, so use **Back** under
+and asks you to sign in through the preview. Google sign-in only works from **Sign in to Zoom**:
+Google refuses browsers that are being automated, which an automatic join is. The server browser has no toolbar, so use **Back** under
 the preview to leave a page you didn't mean to open. **Sign out of Zoom** deletes the profile.
 
 The profile folder (`zoom-settings/zoom-profile/` in the Portainer stack) holds a working Zoom
