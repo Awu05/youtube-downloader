@@ -22,6 +22,7 @@
   #zoom-panel #zoom-edit .row + .row { margin-top:8px; }
   #zoom-panel #zoom-editError { color:var(--accent); }
   #zoom-panel #zoom-editError:empty { display:none; }
+  #zoom-panel #zoom-accountRow { margin-top:12px; }
   #zoom-panel #zoom-clock { font-weight:600; font-variant-numeric:tabular-nums; }
   #zoom-panel #zoom-clock > span:first-child { color:var(--accent); }
   #zoom-panel #zoom-browser {
@@ -64,12 +65,18 @@
         <label for="zoom-at">Join time <span id="zoom-timeZone" class="secondary"></span></label>
         <input id="zoom-at" type="datetime-local">
         <label><input id="zoom-autoRecord" type="checkbox"> Record on join (I have permission)</label>
+        <label><input id="zoom-signedIn" type="checkbox"> Join signed in</label>
       </div>
       <div class="row">
         <button class="primary" id="zoom-auto" disabled>Join automatically</button>
         <button id="zoom-open" disabled>Open manually</button>
       </div>
     </form>
+    <div class="row" id="zoom-accountRow">
+      <p id="zoom-account" class="secondary"></p>
+      <button type="button" id="zoom-signIn" disabled>Sign in to Zoom</button>
+      <button type="button" id="zoom-signOut" hidden>Sign out of Zoom</button>
+    </div>
     <div id="zoom-schedulePanel" hidden>
       <h2>Scheduled joins</h2>
       <ul id="zoom-scheduled"></ul>
@@ -96,6 +103,7 @@
         <div class="row">
           <label><input id="zoom-editClearPasscode" type="checkbox"> Remove the saved passcode</label>
           <label><input id="zoom-editRecord" type="checkbox"> Record on join (I have permission)</label>
+          <label><input id="zoom-editSignedIn" type="checkbox"> Join signed in</label>
         </div>
         <p id="zoom-editError" role="alert"></p>
         <div class="row">
@@ -112,14 +120,16 @@
         <button>Send</button>
       </form>
       <div class="row">
-        <label><input id="zoom-permission" type="checkbox"> I have permission to record</label>
-        <label for="zoom-duration">Stop after</label>
-        <select id="zoom-duration">
-          <option value="0">Until stopped</option><option value="15">15 min</option><option value="30">30 min</option>
-          <option value="60">1 hour</option><option value="120">2 hours</option><option value="240">4 hours</option>
-        </select>
-        <button id="zoom-record" class="primary" disabled>Start recording</button>
-        <button id="zoom-stop" hidden>Stop and save</button>
+        <div id="zoom-recordControls" class="row">
+          <label><input id="zoom-permission" type="checkbox"> I have permission to record</label>
+          <label for="zoom-duration">Stop after</label>
+          <select id="zoom-duration">
+            <option value="0">Until stopped</option><option value="15">15 min</option><option value="30">30 min</option>
+            <option value="60">1 hour</option><option value="120">2 hours</option><option value="240">4 hours</option>
+          </select>
+          <button id="zoom-record" class="primary" disabled>Start recording</button>
+          <button id="zoom-stop" hidden>Stop and save</button>
+        </div>
         <button id="zoom-leave">Leave meeting</button>
       </div>
     </div>
@@ -167,6 +177,7 @@ async function request(path, method = "GET", body) {
 
 function render() {
   const active = Boolean(current.session), recording = Boolean(current.recording);
+  const signingIn = Boolean(current.signing_in);
   $("sessionPanel").hidden = !active || !connected;
   $("invite").disabled = pending || !connected;
   $("open").disabled = pending || active || !connected || Boolean($("at").value);
@@ -178,13 +189,21 @@ function render() {
   $("stop").hidden = !recording;
   $("stop").disabled = $("leave").disabled = $("editSave").disabled = $("editClose").disabled = pending;
   $("editPasscode").disabled = $("editClearPasscode").checked;
+  $("recordControls").hidden = signingIn;
+  $("leave").textContent = signingIn ? "Done" : "Leave meeting";
+  $("account").textContent = !connected ? "" : signingIn ? "Signing in to Zoom."
+    : current.zoom_signed_in ? "Zoom sign-in saved for signed-in joins." : "No Zoom sign-in saved.";
+  $("signIn").disabled = pending || active || !connected;
+  $("signOut").hidden = !connected || !current.zoom_signed_in;
+  $("signOut").disabled = pending || Boolean(current.saved_profile_open);
   // the ticking clock sits outside the status live region, so screen readers don't re-read it every poll
   $("clock").hidden = !connected || !recording;
   $("elapsed").textContent = elapsed(current.recording_for);
   $("status").textContent = !connected ? "" : recording
     ? `Recording. ${current.message || `Using ${current.encoder} H.264.`} You can close this dashboard.`
     : current.saving ? "Saving recording segments to the server."
-    : current.message || current.join_status || (active ? "Use the preview to finish joining Zoom before recording." : "");
+    : current.message || (signingIn ? "Sign in to Zoom in the preview, then click Done." : "")
+      || current.join_status || (active ? "Use the preview to finish joining Zoom before recording." : "");
   // an unreachable worker may have stopped recording, so don't keep claiming it runs
   const recordingNow = connected && recording;
   if (recordingNow !== announcedRecording) {
@@ -207,7 +226,7 @@ function renderSchedule(entries, notice) {
     title.type = "button";
     title.className = "zoom-entry";
     title.title = "Edit this join";
-    title.textContent = `Meeting ${entry.meeting} · ${new Date(entry.at * 1000).toLocaleString()}${entry.record ? " · Auto record" : ""}`;
+    title.textContent = `Meeting ${entry.meeting} · ${new Date(entry.at * 1000).toLocaleString()}${entry.record ? " · Auto record" : ""}${entry.signed_in ? " · Signed in" : ""}`;
     title.onclick = () => openEdit(entry);
     cancel.textContent = "Cancel";
     cancel.onclick = () => change(`/schedule/${entry.id}`, "DELETE", {});
@@ -299,7 +318,7 @@ $("join").onsubmit = async e => {
   const url = $("invite").value.trim();
   const at = $("at").value;
   const auto = e.submitter !== $("open");
-  const data = {url, auto};
+  const data = {url, auto, signed_in: $("signedIn").checked};
   if (auto) {
     Object.assign(data, {name: $("name").value, passcode: $("passcode").value,
       record: $("autoRecord").checked, permission: $("autoRecord").checked});
@@ -335,6 +354,7 @@ function openEdit(entry) {
   $("editInvite").value = $("editPasscode").value = $("editError").textContent = "";
   $("editClearPasscode").checked = false;
   $("editRecord").checked = entry.record;
+  $("editSignedIn").checked = entry.signed_in;
   render();
   editDialog.showModal();
 }
@@ -348,6 +368,7 @@ $("edit").onsubmit = async e => {
   if ($("editClearPasscode").checked) changes.passcode = "";
   else if ($("editPasscode").value) changes.passcode = $("editPasscode").value;
   if ($("editRecord").checked !== editing.record) changes.record = changes.permission = $("editRecord").checked;
+  if ($("editSignedIn").checked !== editing.signed_in) changes.signed_in = $("editSignedIn").checked;
   if (!Object.keys(changes).length) return editDialog.close();
   const saved = await change(`/schedule/${editing.id}`, "PATCH", changes, $("editError"));
   if (saved) editDialog.close();
@@ -363,6 +384,10 @@ $("record").onclick = () => change(`/session/${current.session}/record`, "POST",
 });
 $("stop").onclick = () => change(`/session/${current.session}/stop`, "POST", {});
 $("leave").onclick = () => change(`/session/${current.session}`, "DELETE", {});
+$("signIn").onclick = () => change("/signin", "POST", {});
+$("signOut").onclick = () => {
+  if (confirm("Remove the saved Zoom sign-in?")) change("/signin", "DELETE", {});
+};
 
 function sendInput(data) {
   const sid = current.session;
