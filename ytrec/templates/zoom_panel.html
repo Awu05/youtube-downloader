@@ -202,7 +202,7 @@ function render() {
   $("status").textContent = !connected ? "" : recording
     ? `Recording. ${current.message || `Using ${current.encoder} H.264.`} You can close this dashboard.`
     : current.saving ? "Saving recording segments to the server."
-    : current.message || (signingIn ? "Sign in to Zoom in the preview, then click Done." : "")
+    : current.message || (signingIn ? "Sign in to Zoom in the preview. Tick Stay signed in if Zoom offers it, then click Done." : "")
       || current.join_status || (active ? "Use the preview to finish joining Zoom before recording." : "");
   // an unreachable worker may have stopped recording, so don't keep claiming it runs
   const recordingNow = connected && recording;

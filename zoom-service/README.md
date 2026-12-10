@@ -79,7 +79,7 @@ canceled. A pending join can start up to ten minutes late if the worker was busy
 ## Signed-in meetings
 
 Some meetings only admit signed-in Zoom users. Click **Sign in to Zoom**, sign in through the
-preview with any method Zoom offers, then click **Done**. The worker keeps that browser profile
+preview with any method Zoom offers, tick **Stay signed in** if Zoom shows it, then click **Done**. The worker keeps that browser profile
 in `/data/zoom-profile` and opens it for joins marked **Join signed in**, whether automatic,
 manual or scheduled. If Zoom has signed the profile out, the join stops at Zoom's sign-in page
 and asks you to sign in through the preview. **Sign out of Zoom** deletes the profile.

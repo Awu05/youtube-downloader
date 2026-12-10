@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from ytrec.zoom_browser import JoinOptions
-from ytrec.zoom_service import SIGNED_IN_WARNING, Meeting, ZoomRecorder, create_app
+from ytrec.zoom_service import SIGNED_IN_MARKER, SIGNED_IN_WARNING, Meeting, ZoomRecorder, create_app
 
 INVITE = "https://team.zoom.us/j/123456789?pwd=private-invite"
 
@@ -152,9 +152,32 @@ class ZoomJoinTests(unittest.TestCase):
         self.assertEqual(SIGNED_IN_WARNING, self.recorder.state()["schedule_notice"])
         self.schedule()
         self.assertEqual("", self.recorder.state()["schedule_notice"])
+        # a profile left behind by a join that never signed in isn't a saved sign-in
         (self.recorder.profile_dir / "Default").mkdir(parents=True)
         self.schedule(signed_in=True)
+        self.assertEqual(SIGNED_IN_WARNING, self.recorder.state()["schedule_notice"])
+        (self.recorder.profile_dir / SIGNED_IN_MARKER).touch()
+        self.schedule(signed_in=True)
         self.assertEqual("", self.recorder.state()["schedule_notice"])
+
+    def test_leaving_a_saved_profile_closes_chromium_through_devtools_first(self):
+        # a signal kills Chromium before it writes a fresh login; Browser.close saves it
+        calls = []
+        browser = Mock()
+        browser.poll.return_value = None
+        browser.wait.side_effect = lambda timeout: calls.append("wait")
+        devtools = Mock()
+        devtools.call.side_effect = lambda method: calls.append(method)
+        broken = Mock()
+        broken.call.side_effect = TimeoutError("Chromium did not respond.")
+        with patch.object(self.recorder, "_terminate", side_effect=lambda proc: calls.append("terminate")):
+            for tools, saved, expected in ((devtools, True, ["Browser.close", "wait", "terminate"]),
+                                           (broken, True, ["terminate"]),
+                                           (devtools, False, ["terminate"])):
+                calls.clear()
+                self.recorder.meeting = Meeting("s" * 32, "Zoom", Mock(), browser, devtools=tools, saved_profile=saved)
+                self.recorder._leave()
+                self.assertEqual(expected, calls)
 
     def launch(self, **kwargs):
         """Open a session with the browser stubbed out; returns the chromium argv."""
@@ -211,23 +234,27 @@ class ZoomJoinTests(unittest.TestCase):
 
     def test_sign_in_session_opens_zoom_signin_without_automation_or_recording(self):
         with patch.object(self.recorder, "healthy", return_value=True), \
-             patch.object(self.recorder, "_spawn", return_value=Mock()) as spawn:
+             patch("ytrec.zoom_service.DevToolsPipe.launch", return_value=(Mock(), Mock())) as pipe:
             sid = self.client.post("/api/signin", headers=self.headers, json={}).get_json()["id"]
         page = (Path(self.recorder.meeting.launch_dir.name) / "join.html").read_text(encoding="utf-8")
         self.assertIn('"https://zoom.us/signin"', page)
-        self.assertIn(f"--user-data-dir={self.recorder.profile_dir}", spawn.call_args[0][0])
+        self.assertIn(f"--user-data-dir={self.recorder.profile_dir}", pipe.call_args[0][0])
         state = self.recorder.state()
         self.assertTrue(state["signing_in"] and state["saved_profile_open"])
-        self.assertIsNone(self.recorder.meeting.devtools)
+        # the pipe is only there to close Chromium cleanly; nothing automates the sign-in
+        self.assertIsNotNone(self.recorder.meeting.devtools)
+        self.assertIsNone(self.recorder.meeting.auto_join)
         self.assertEqual(409, self.client.post(f"/api/session/{sid}/record", headers=self.headers,
                                                json={"permission": True}).status_code)
         self.assertEqual(409, self.client.delete("/api/signin", headers=self.headers, json={}).status_code)
         self.assertEqual(409, self.client.post("/api/signin", headers=self.headers, json={}).status_code)
 
     def test_done_keeps_the_sign_in_and_sign_out_removes_it(self):
-        with patch.object(self.recorder, "healthy", return_value=True), patch.object(self.recorder, "_spawn"):
+        with patch.object(self.recorder, "healthy", return_value=True), \
+             patch("ytrec.zoom_service.DevToolsPipe.launch", return_value=(Mock(), Mock())):
             self.recorder.sign_in()
         (self.recorder.profile_dir / "Default").mkdir()
+        self.assertFalse(self.recorder.state()["zoom_signed_in"])
         with patch.object(self.recorder, "_terminate"):
             self.recorder.leave(self.recorder.meeting.id)
         self.assertTrue(self.recorder.state()["zoom_signed_in"])
@@ -237,7 +264,8 @@ class ZoomJoinTests(unittest.TestCase):
         self.assertEqual(200, self.client.delete("/api/signin", headers=self.headers, json={}).status_code)
 
     def test_signing_out_with_signed_in_joins_pending_warns(self):
-        (self.recorder.profile_dir / "Default").mkdir(parents=True)
+        self.recorder.profile_dir.mkdir(parents=True)
+        (self.recorder.profile_dir / SIGNED_IN_MARKER).touch()
         self.schedule(signed_in=True)
         self.assertEqual("", self.recorder.state()["schedule_notice"])
         self.recorder.sign_out()

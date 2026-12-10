@@ -42,6 +42,7 @@ KEYS = {
 }
 LOG = logging.getLogger(__name__)
 SIGNIN_URL = "https://zoom.us/signin"
+SIGNED_IN_MARKER = "ytrec-signed-in"
 SIGNED_IN_WARNING = "Saved. Sign in to Zoom before this join runs, or it will stop at Zoom's sign-in page."
 
 
@@ -248,7 +249,7 @@ class ZoomRecorder:
                 "--disable-sync", "--disable-gpu", "--kiosk", "--lang=en-US", f"--window-size={WIDTH},{HEIGHT}",
                 f"--user-data-dir={profile}", f"--app={launch_page.as_uri()}",
             ]
-            if options:
+            if options or saved_profile:
                 browser, debugger = DevToolsPipe.launch(args, self.env)
             else:
                 browser = self._spawn(args)
@@ -335,10 +336,8 @@ class ZoomRecorder:
                 self.schedule_notice = SIGNED_IN_WARNING
 
     def _profile_saved(self) -> bool:
-        try:
-            return any(self.profile_dir.iterdir())
-        except FileNotFoundError:
-            return False
+        # a profile left by a signed-in join that never signed in doesn't count
+        return (self.profile_dir / SIGNED_IN_MARKER).is_file()
 
     def _warn_if_signed_out(self, entry: ScheduledJoin) -> None:
         self.schedule_notice = SIGNED_IN_WARNING if entry.options.signed_in and not self._profile_saved() else ""
@@ -539,10 +538,22 @@ class ZoomRecorder:
             return
         meeting = self.meeting
         self._finish(meeting)
+        if meeting.saved_profile and meeting.devtools and meeting.browser.poll() is None:
+            # a signal kills Chromium before it writes a fresh login to the profile; a normal close saves it
+            try:
+                meeting.devtools.call("Browser.close")
+                meeting.browser.wait(timeout=10)
+            except (OSError, ValueError, subprocess.TimeoutExpired):
+                LOG.warning("Chromium did not close cleanly; the saved Zoom profile may miss recent changes")
         self._terminate(meeting.browser)
         if meeting.devtools:
             meeting.devtools.close()
         meeting.launch_dir.cleanup()
+        if meeting.signing_in:
+            try:
+                (self.profile_dir / SIGNED_IN_MARKER).touch()
+            except OSError:
+                LOG.exception("Could not record the Zoom sign-in")
         self.meeting = None
         if message:
             self.notice = " ".join(filter(None, (message, self.notice)))
