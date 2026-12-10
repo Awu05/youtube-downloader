@@ -39,6 +39,7 @@ ZOOM_PATH = re.compile(r"/(?:(?:j|w|wc/join)/([0-9]{9,11})|my/([a-zA-Z0-9._-]{1,
 KEYS = {
     "Return", "Tab", "shift+Tab", "Escape", "BackSpace", "Delete", "Left", "Right",
     "Up", "Down", "Home", "End", "Page_Up", "Page_Down", "ctrl+a",
+    "alt+Left",  # browser Back; the kiosk window has no toolbar
 }
 LOG = logging.getLogger(__name__)
 SIGNIN_URL = "https://zoom.us/signin"
@@ -250,7 +251,9 @@ class ZoomRecorder:
                 "--disable-sync", "--disable-gpu", "--kiosk", "--lang=en-US", f"--window-size={WIDTH},{HEIGHT}",
                 f"--user-data-dir={profile}", f"--app={launch_page.as_uri()}",
             ]
-            if options or saved_profile:
+            # only automated joins get a DevTools pipe: it sets navigator.webdriver, and Google refuses
+            # to sign in such a browser, so a person-driven session must not have one
+            if options:
                 browser, debugger = DevToolsPipe.launch(args, self.env)
             else:
                 browser = self._spawn(args)
@@ -278,7 +281,7 @@ class ZoomRecorder:
             "joining": "Joining Zoom and connecting to computer audio.",
             "in-meeting": "Joined Zoom. Connect to computer audio in the preview.",
             "joined": "Joined Zoom with computer audio.",
-            "signin": "Zoom wants a signed-in account. Sign in through the preview." if options.signed_in
+            "signin": "Zoom wants a signed-in account. Sign in through the preview, or for Google sign-in leave and use Sign in to Zoom." if options.signed_in
             else "This meeting needs a signed-in Zoom account. Schedule it with Join signed in.",
         }.get(step, "Check the browser preview for Zoom’s current status.")
         if step == "signin":
@@ -399,7 +402,9 @@ class ZoomRecorder:
         else:
             raise ServiceError("Unsupported browser input.")
         with self.lock:
-            self._require(session_id)
+            meeting = self._require(session_id)
+            if args[-1] == "alt+Left" and meeting.capture:
+                raise ServiceError("Stop recording before going back: it would leave the meeting.", 409)
             try:
                 self._run(["xdotool", *args], input_data=text_input)
             except (subprocess.SubprocessError, OSError):
@@ -550,16 +555,8 @@ class ZoomRecorder:
             return
         meeting = self.meeting
         self._finish(meeting)
-        if meeting.saved_profile and meeting.devtools and meeting.browser.poll() is None:
-            # a signal kills Chromium before it writes a fresh login to the profile; a normal close saves it
-            try:
-                meeting.devtools.call("Browser.close")
-            except (OSError, ValueError):
-                pass  # Chromium can drop the pipe before replying while it shuts down
-            try:
-                meeting.browser.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                LOG.warning("Chromium did not close cleanly; the saved Zoom profile may miss recent changes")
+        if meeting.saved_profile and meeting.browser.poll() is None:
+            self._close_saved_browser(meeting)
         self._terminate(meeting.browser)
         if meeting.devtools:
             meeting.devtools.close()
@@ -567,6 +564,25 @@ class ZoomRecorder:
         self.meeting = None
         if message:
             self.notice = " ".join(filter(None, (message, self.notice)))
+
+    def _close_saved_browser(self, meeting: Meeting) -> None:
+        """A signal kills Chromium before it writes a fresh login to the profile; a normal close saves it."""
+        if meeting.devtools:
+            steps = [(lambda: meeting.devtools.call("Browser.close"), 10)]
+        else:
+            # the shortcut closes only the focused window, such as a sign-in popup, so repeat it
+            steps = [(lambda: self._run(["xdotool", "key", "--clearmodifiers", "ctrl+shift+w"]), 3)] * 3
+        for close, timeout in steps:
+            try:
+                close()
+            except (OSError, ValueError, subprocess.SubprocessError):
+                pass  # Chromium can drop the pipe before replying while it shuts down
+            try:
+                meeting.browser.wait(timeout=timeout)
+                return
+            except subprocess.TimeoutExpired:
+                continue
+        LOG.warning("Chromium did not close cleanly; the saved Zoom profile may miss recent changes")
 
     def leave(self, session_id: str) -> None:
         with self.lock:

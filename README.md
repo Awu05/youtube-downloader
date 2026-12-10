@@ -159,7 +159,7 @@ YTREC_PASSWORD=secret ytrec serve   # http://127.0.0.1:8765 (no login if YTREC_P
 
 Use the preview for sign-in, verification, or prompts automation cannot complete.
 For meetings that only admit signed-in Zoom users, click **Sign in to Zoom**, sign in
-through the preview, and click **Done**. The sign-in is kept for joins marked
+through the preview (use **Back** under the preview to undo a wrong turn), and click **Done**. The sign-in is kept for joins marked
 **Join signed in**, including scheduled ones. Other joins stay anonymous guests.
 Zoom's waiting-room and browser-join settings still apply. Scheduled joins survive a
 restart. If the worker is busy or offline, it can still join within ten minutes after

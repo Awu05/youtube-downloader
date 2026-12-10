@@ -1,6 +1,7 @@
 import dataclasses
 import json
 import os
+import subprocess
 import tempfile
 import time
 import unittest
@@ -184,8 +185,8 @@ class ZoomJoinTests(unittest.TestCase):
         restarted = ZoomRecorder(self.recorder.output, self.root, config_dir=self.root / "config")
         self.assertEqual(JoinOptions("Next", "", False, True), restarted.schedule.entries["b" * 32].options)
 
-    def test_leaving_a_saved_profile_closes_chromium_through_devtools_first(self):
-        # a signal kills Chromium before it writes a fresh login; Browser.close saves it
+    def test_leaving_a_saved_profile_closes_chromium_normally_first(self):
+        # a signal kills Chromium before it writes a fresh login; a normal close saves it
         calls = []
         browser = Mock()
         browser.poll.return_value = None
@@ -197,10 +198,13 @@ class ZoomJoinTests(unittest.TestCase):
             raise OSError("Chromium closed the DevTools pipe.")
         closing = Mock()
         closing.call.side_effect = pipe_closes_first
-        with patch.object(self.recorder, "_terminate", side_effect=lambda proc: calls.append("terminate")):
+        with patch.object(self.recorder, "_terminate", side_effect=lambda proc: calls.append("terminate")), \
+             patch.object(self.recorder, "_run", side_effect=lambda args, **kw: calls.append(" ".join(args))):
             for tools, saved, expected in ((devtools, True, ["Browser.close", "wait", "terminate"]),
                                            # Chromium may drop the pipe before replying; it is still shutting down
                                            (closing, True, ["Browser.close", "wait", "terminate"]),
+                                           # the sign-in browser has no pipe, so close its window like a person would
+                                           (None, True, ["xdotool key --clearmodifiers ctrl+shift+w", "wait", "terminate"]),
                                            (devtools, False, ["terminate"])):
                 calls.clear()
                 self.recorder.meeting = Meeting("s" * 32, "Zoom", Mock(), browser, devtools=tools, saved_profile=saved)
@@ -262,16 +266,17 @@ class ZoomJoinTests(unittest.TestCase):
 
     def test_sign_in_session_opens_zoom_signin_without_automation_or_recording(self):
         with patch.object(self.recorder, "healthy", return_value=True), \
-             patch("ytrec.zoom_service.DevToolsPipe.launch", return_value=(Mock(), Mock())) as pipe:
+             patch("ytrec.zoom_service.DevToolsPipe.launch", return_value=(Mock(), Mock())) as pipe, \
+             patch.object(self.recorder, "_spawn", return_value=Mock()) as spawn:
             sid = self.client.post("/api/signin", headers=self.headers, json={}).get_json()["id"]
         page = (Path(self.recorder.meeting.launch_dir.name) / "join.html").read_text(encoding="utf-8")
         self.assertIn('"https://zoom.us/signin"', page)
-        self.assertIn(f"--user-data-dir={self.recorder.profile_dir}", pipe.call_args[0][0])
+        self.assertIn(f"--user-data-dir={self.recorder.profile_dir}", spawn.call_args[0][0])
         state = self.recorder.state()
         self.assertTrue(state["signing_in"] and state["saved_profile_open"])
-        # the pipe is only there to close Chromium cleanly; nothing automates the sign-in
-        self.assertIsNotNone(self.recorder.meeting.devtools)
-        self.assertIsNone(self.recorder.meeting.auto_join)
+        # a DevTools pipe sets navigator.webdriver, and Google then refuses the sign-in as an insecure browser
+        pipe.assert_not_called()
+        self.assertIsNone(self.recorder.meeting.devtools)
         self.assertEqual(409, self.client.post(f"/api/session/{sid}/record", headers=self.headers,
                                                json={"permission": True}).status_code)
         self.assertEqual(409, self.client.delete("/api/signin", headers=self.headers, json={}).status_code)
@@ -279,7 +284,7 @@ class ZoomJoinTests(unittest.TestCase):
 
     def test_done_keeps_the_sign_in_and_sign_out_removes_it(self):
         with patch.object(self.recorder, "healthy", return_value=True), \
-             patch("ytrec.zoom_service.DevToolsPipe.launch", return_value=(Mock(), Mock())):
+             patch.object(self.recorder, "_spawn", return_value=Mock()):
             self.recorder.sign_in()
         (self.recorder.profile_dir / "Default").mkdir()
         self.assertFalse(self.recorder.state()["zoom_signed_in"])
@@ -293,7 +298,7 @@ class ZoomJoinTests(unittest.TestCase):
 
     def test_a_sign_in_browser_that_exits_by_itself_is_not_a_saved_sign_in(self):
         with patch.object(self.recorder, "healthy", return_value=True), \
-             patch("ytrec.zoom_service.DevToolsPipe.launch", return_value=(Mock(), Mock())):
+             patch.object(self.recorder, "_spawn", return_value=Mock()):
             self.recorder.sign_in()
         with patch.object(self.recorder, "_terminate"):
             self.recorder._leave("The meeting browser closed.")
@@ -331,7 +336,7 @@ class ZoomJoinTests(unittest.TestCase):
         self.assertIn(entry["id"], self.recorder.schedule.entries)
 
     def test_sign_in_page_is_reported_and_the_join_keeps_waiting(self):
-        for signed_in, expected in ((True, "Zoom wants a signed-in account. Sign in through the preview."),
+        for signed_in, expected in ((True, "Zoom wants a signed-in account. Sign in through the preview, or for Google sign-in leave and use Sign in to Zoom."),
                                     (False, "This meeting needs a signed-in Zoom account. Schedule it with Join signed in.")):
             debugger = Mock()
             debugger.join_step.return_value = "signin"
@@ -340,6 +345,45 @@ class ZoomJoinTests(unittest.TestCase):
             self.recorder._advance_join(meeting)
             self.assertEqual(expected, meeting.join_status)
             self.assertIsNotNone(meeting.auto_join)
+
+    def test_back_reaches_the_server_browser_but_other_alt_keys_do_not(self):
+        self.recorder.meeting = Meeting("a" * 32, "Zoom sign-in", Mock(), Mock())
+        with patch.object(self.recorder, "_run") as run:
+            response = self.client.post(f"/api/session/{'a' * 32}/input", headers=self.headers,
+                                        json={"action": "key", "key": "alt+Left"})
+            self.assertEqual(200, response.status_code)
+            run.assert_called_once_with(["xdotool", "key", "--clearmodifiers", "alt+Left"], input_data=None)
+            for key in ("alt+F4", "alt+Right", "ctrl+w"):
+                self.assertEqual(400, self.client.post(f"/api/session/{'a' * 32}/input", headers=self.headers,
+                                                       json={"action": "key", "key": key}).status_code, key)
+            run.assert_called_once()
+
+    def test_back_is_refused_while_recording(self):
+        # going back in a meeting leaves the call while the capture keeps running
+        self.recorder.meeting = Meeting("a" * 32, "123456789", Mock(), Mock(), capture=Mock())
+        with patch.object(self.recorder, "_run") as run:
+            response = self.client.post(f"/api/session/{'a' * 32}/input", headers=self.headers,
+                                        json={"action": "key", "key": "alt+Left"})
+        self.assertEqual(409, response.status_code)
+        run.assert_not_called()
+
+    def test_done_repeats_the_close_shortcut_until_chromium_exits(self):
+        # Ctrl+Shift+W closes only the focused window, e.g. a sign-in popup, so press it again
+        calls = []
+        browser = Mock()
+        browser.poll.return_value = None
+        waits = iter([subprocess.TimeoutExpired("chromium", 3), None])
+        def wait(timeout):
+            calls.append(f"wait {timeout}")
+            outcome = next(waits)
+            if outcome:
+                raise outcome
+        browser.wait.side_effect = wait
+        self.recorder.meeting = Meeting("s" * 32, "Zoom sign-in", Mock(), browser, saved_profile=True)
+        with patch.object(self.recorder, "_terminate", side_effect=lambda proc: calls.append("terminate")), \
+             patch.object(self.recorder, "_run", side_effect=lambda args, **kw: calls.append(args[-1])):
+            self.recorder._leave()
+        self.assertEqual(["ctrl+shift+w", "wait 3", "ctrl+shift+w", "wait 3", "terminate"], calls)
 
     def test_auto_record_waits_for_computer_audio(self):
         debugger = Mock()
