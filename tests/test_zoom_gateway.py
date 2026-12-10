@@ -79,7 +79,7 @@ class ZoomGatewayTests(unittest.TestCase):
         with patch("ytrec.zoom_gateway.HTTPConnection") as connection:
             self.assertEqual(404, self.client.get("/api/zoom/login").status_code)
             self.assertEqual(415, self.client.post("/api/zoom/session", data="url=test").status_code)
-            for path in ("/session/" + "a" * 32, "/files/recording.mkv", "/schedule"):
+            for path in ("/session/" + "a" * 32, "/files/recording.mkv", "/schedule", "/signin"):
                 self.assertEqual(405, self.client.patch("/api/zoom" + path, json={}).status_code, path)
             connection.assert_not_called()
         self.assertEqual(401, self.worker.get("/api/files").status_code)
@@ -91,7 +91,7 @@ class ZoomGatewayTests(unittest.TestCase):
         self.client.post("/login", data={"password": "fixture"})
         with patch("ytrec.zoom_gateway.HTTPConnection") as connection:
             for path, method in (("/schedule", "POST"), ("/schedule/" + "a" * 32, "PATCH"),
-                                 ("/files/recording.mkv", "DELETE")):
+                                 ("/files/recording.mkv", "DELETE"), ("/signin", "POST"), ("/signin", "DELETE")):
                 self.upstream(connection, 200, "application/json", b'{"ok":true}')
                 response = self.client.open("/api/zoom" + path, method=method, json={})
                 self.assertEqual({"ok": True}, response.get_json())

@@ -58,6 +58,9 @@ credentials in Portainer. Everything the stack keeps lives under `PORTAINER_DATA
 `PORTAINER_RECORDINGS_DIR` or the `dashboard-recordings` volume. Stop the stack before
 copying those files into the new folders.
 
+`zoom-settings/zoom-profile/` holds a working Zoom login when you use **Sign in to Zoom**.
+Protect it like a password, and use **Sign out of Zoom** to remove it.
+
 To build the images directly on the Docker endpoint, run these commands from the
 repository root, then use the two resulting image names in Portainer:
 
@@ -155,6 +158,9 @@ YTREC_PASSWORD=secret ytrec serve   # http://127.0.0.1:8765 (no login if YTREC_P
    shows how long it has been recording.
 
 Use the preview for sign-in, verification, or prompts automation cannot complete.
+For meetings that only admit signed-in Zoom users, click **Sign in to Zoom**, sign in
+through the preview, and click **Done**. The sign-in is kept for joins marked
+**Join signed in**, including scheduled ones. Other joins stay anonymous guests.
 Zoom's waiting-room and browser-join settings still apply. Scheduled joins survive a
 restart. If the worker is busy or offline, it can still join within ten minutes after
 the scheduled time.

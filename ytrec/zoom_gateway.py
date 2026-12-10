@@ -14,6 +14,7 @@ from flask import Flask, Response, abort, jsonify, request
 ROUTES = (
     (r"state|files", {"GET"}, "application/json"),
     (r"session|schedule", {"POST"}, "application/json"),
+    (r"signin", {"POST", "DELETE"}, "application/json"),
     (r"schedule/[0-9a-f]{32}", {"PATCH", "DELETE"}, "application/json"),
     (r"session/[0-9a-f]{32}", {"DELETE"}, "application/json"),
     (r"session/[0-9a-f]{32}/(?:input|record|stop)", {"POST"}, "application/json"),

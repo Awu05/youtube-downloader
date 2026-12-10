@@ -7,6 +7,7 @@ import logging
 import math
 import os
 import re
+import shutil
 import signal
 import subprocess
 import tempfile
@@ -40,6 +41,9 @@ KEYS = {
     "Up", "Down", "Home", "End", "Page_Up", "Page_Down", "ctrl+a",
 }
 LOG = logging.getLogger(__name__)
+SIGNIN_URL = "https://zoom.us/signin"
+SIGNED_IN_MARKER = "ytrec-signed-in"
+SIGNED_IN_WARNING = "Sign in to Zoom before your signed-in joins run, or they will stop at Zoom's sign-in page."
 
 
 class ServiceError(Exception):
@@ -71,7 +75,7 @@ def join_options(data: dict) -> JoinOptions:
     record = data.get("record", False) is True
     if record and data.get("permission") is not True:
         raise ServiceError("Confirm that you have permission to record.")
-    return JoinOptions(name.strip() or "Meeting Recorder", passcode, record)
+    return JoinOptions(name.strip() or "Meeting Recorder", passcode, record, data.get("signed_in", False) is True)
 
 
 def check_join_time(at) -> None:
@@ -94,12 +98,15 @@ class Capture:
 class Meeting:
     id: str
     name: str
-    profile: tempfile.TemporaryDirectory
+    launch_dir: tempfile.TemporaryDirectory
     browser: subprocess.Popen
     capture: Capture | None = None
     devtools: DevToolsPipe | None = None
     auto_join: JoinOptions | None = None
     join_status: str = ""
+    saved_profile: bool = False
+    signing_in: bool = False
+    stopped_at_signin: bool = False
 
 
 class ZoomRecorder:
@@ -120,6 +127,7 @@ class ZoomRecorder:
         self.notice = ""
         self.schedule_notice = ""
         self.schedule = JoinSchedule((config_dir or runtime) / "zoom-schedule.json")
+        self.profile_dir = (config_dir or runtime) / "zoom-profile"
         self.lock = threading.Lock()
         self.shutdown = threading.Event()
         self.watchdog: threading.Thread | None = None
@@ -208,20 +216,30 @@ class ZoomRecorder:
             raise ServiceError("This Zoom session is no longer open.", 404)
         return self.meeting
 
-    def open(self, url: str, options: JoinOptions | None = None) -> str:
+    def open(self, url: str, options: JoinOptions | None = None, saved_profile: bool = False) -> str:
         invite, name = parse_invite(url)
         with self.lock:
-            return self._open(invite, name, options)
+            return self._open(invite, name, options, saved_profile=saved_profile)
 
-    def _open(self, invite: str, name: str, options: JoinOptions | None) -> str:
+    def _prepare_profile(self) -> Path:
+        self.profile_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(self.profile_dir, 0o700)
+        # Chromium refuses a profile whose locks name a previous container
+        for lock in self.profile_dir.glob("Singleton*"):
+            lock.unlink(missing_ok=True)
+        return self.profile_dir
+
+    def _open(self, invite: str, name: str, options: JoinOptions | None, *,
+              saved_profile: bool = False, signing_in: bool = False) -> str:
         if self.meeting:
             raise ServiceError("Leave the current meeting before opening another invite.", 409)
         if not self.healthy():
             raise ServiceError("The server browser display or audio is unavailable.", 503)
-        profile = tempfile.TemporaryDirectory(prefix="browser-", dir=self.runtime)
+        launch_dir = tempfile.TemporaryDirectory(prefix="browser-", dir=self.runtime)
         debugger = None
         try:
-            launch_page = Path(profile.name) / "join.html"
+            profile = self._prepare_profile() if saved_profile else Path(launch_dir.name) / "profile"
+            launch_page = Path(launch_dir.name) / "join.html"
             target = json.dumps(invite).replace("<", r"\u003c")
             launch_page.write_text(
                 '<meta name="referrer" content="no-referrer">'
@@ -230,16 +248,17 @@ class ZoomRecorder:
             args = [
                 "chromium", "--disable-setuid-sandbox", "--no-first-run", "--no-default-browser-check",
                 "--disable-sync", "--disable-gpu", "--kiosk", "--lang=en-US", f"--window-size={WIDTH},{HEIGHT}",
-                f"--user-data-dir={profile.name}", f"--app={launch_page.as_uri()}",
+                f"--user-data-dir={profile}", f"--app={launch_page.as_uri()}",
             ]
-            if options:
+            if options or saved_profile:
                 browser, debugger = DevToolsPipe.launch(args, self.env)
             else:
                 browser = self._spawn(args)
         except OSError:
-            profile.cleanup()
+            launch_dir.cleanup()
             raise ServiceError("Could not launch the server browser.", 503) from None
-        self.meeting = Meeting(uuid.uuid4().hex, name, profile, browser, devtools=debugger, auto_join=options)
+        self.meeting = Meeting(uuid.uuid4().hex, name, launch_dir, browser, devtools=debugger, auto_join=options,
+                               saved_profile=saved_profile, signing_in=signing_in)
         if options:
             self.meeting.join_status = "Opening Zoom for automatic join."
         self.notice = ""
@@ -259,7 +278,16 @@ class ZoomRecorder:
             "joining": "Joining Zoom and connecting to computer audio.",
             "in-meeting": "Joined Zoom. Connect to computer audio in the preview.",
             "joined": "Joined Zoom with computer audio.",
+            "signin": "Zoom wants a signed-in account. Sign in through the preview." if options.signed_in
+            else "This meeting needs a signed-in Zoom account. Schedule it with Join signed in.",
         }.get(step, "Check the browser preview for Zoom’s current status.")
+        if step == "signin":
+            meeting.stopped_at_signin = True
+        elif meeting.stopped_at_signin and step in ("waiting", "passcode", "in-meeting", "joined"):
+            # the owner signed in through the preview, and the saved profile now keeps that login
+            meeting.stopped_at_signin = False
+            if meeting.saved_profile:
+                self._mark_signed_in()
         if step == "joined":
             meeting.auto_join = None
             if options.record and not meeting.capture:
@@ -295,10 +323,36 @@ class ZoomRecorder:
                 "record": changes.get("record", saved.record),
                 # recording that stays on was already permitted when the join was scheduled
                 "permission": changes.get("permission") if "record" in changes else True,
+                "signed_in": changes.get("signed_in", saved.signed_in),
             })
             entry = ScheduledJoin(jid, meeting, changes.get("at", entry.at), url, options)
             self.schedule.save({**self.schedule.entries, jid: entry})
         return entry.summary()
+
+    def sign_in(self) -> str:
+        with self.lock:
+            return self._open(SIGNIN_URL, "Zoom sign-in", None, saved_profile=True, signing_in=True)
+
+    def sign_out(self) -> None:
+        with self.lock:
+            if self.meeting and self.meeting.saved_profile:
+                raise ServiceError("Close the signed-in Zoom browser before signing out.", 409)
+            if self.profile_dir.exists():
+                shutil.rmtree(self.profile_dir)
+
+    def _profile_saved(self) -> bool:
+        # a profile left by a signed-in join that never signed in doesn't count
+        return (self.profile_dir / SIGNED_IN_MARKER).is_file()
+
+    def _mark_signed_in(self) -> None:
+        try:
+            (self.profile_dir / SIGNED_IN_MARKER).touch()
+        except OSError:
+            LOG.exception("Could not record the Zoom sign-in")
+
+    def _signed_in_warning(self) -> str:
+        pending = any(entry.options.signed_in for entry in self.schedule.entries.values())
+        return SIGNED_IN_WARNING if pending and not self._profile_saved() else ""
 
     def cancel_join(self, jid: str) -> None:
         with self.lock:
@@ -314,7 +368,7 @@ class ZoomRecorder:
                 self.schedule.save({key: job for key, job in self.schedule.entries.items() if key != entry.id})
                 self.schedule_notice = f"Missed scheduled join for meeting {entry.name}."
             elif not self.meeting:
-                self._open(entry.invite, entry.name, entry.options)
+                self._open(entry.invite, entry.name, entry.options, saved_profile=entry.options.signed_in)
                 self.schedule.save({key: job for key, job in self.schedule.entries.items() if key != entry.id})
                 return
 
@@ -356,6 +410,8 @@ class ZoomRecorder:
             raise ServiceError("Choose an available recording duration.")
         with self.lock:
             meeting = self._require(session_id)
+            if meeting.signing_in:
+                raise ServiceError("Finish signing in to Zoom before recording.", 409)
             self._begin_recording(meeting, minutes)
 
     def _begin_recording(self, meeting: Meeting, minutes: int) -> None:
@@ -494,18 +550,31 @@ class ZoomRecorder:
             return
         meeting = self.meeting
         self._finish(meeting)
+        if meeting.saved_profile and meeting.devtools and meeting.browser.poll() is None:
+            # a signal kills Chromium before it writes a fresh login to the profile; a normal close saves it
+            try:
+                meeting.devtools.call("Browser.close")
+            except (OSError, ValueError):
+                pass  # Chromium can drop the pipe before replying while it shuts down
+            try:
+                meeting.browser.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                LOG.warning("Chromium did not close cleanly; the saved Zoom profile may miss recent changes")
         self._terminate(meeting.browser)
         if meeting.devtools:
             meeting.devtools.close()
-        meeting.profile.cleanup()
+        meeting.launch_dir.cleanup()
         self.meeting = None
         if message:
             self.notice = " ".join(filter(None, (message, self.notice)))
 
     def leave(self, session_id: str) -> None:
         with self.lock:
-            self._require(session_id)
+            meeting = self._require(session_id)
             self._leave()
+            # Done ends a sign-in session; a browser that exits by itself proves no sign-in
+            if meeting.signing_in:
+                self._mark_signed_in()
 
     def state(self) -> dict:
         with self.lock:
@@ -522,7 +591,10 @@ class ZoomRecorder:
                 "message": self.notice,
                 "join_status": meeting.join_status if meeting else "",
                 "scheduled": [entry.summary() for entry in sorted(self.schedule.entries.values(), key=lambda item: item.at)],
-                "schedule_notice": self.schedule_notice,
+                "schedule_notice": self.schedule_notice or self._signed_in_warning(),
+                "zoom_signed_in": self._profile_saved(),
+                "signing_in": bool(meeting and meeting.signing_in),
+                "saved_profile_open": bool(meeting and meeting.saved_profile),
             }
 
     def files(self) -> list[dict]:
@@ -623,7 +695,7 @@ def create_app(recorder: ZoomRecorder, config_dir: Path) -> Flask:
     def open_session():
         data = json_body()
         options = join_options(data) if data.get("auto") is True else None
-        return jsonify(id=recorder.open(data.get("url", ""), options)), 201
+        return jsonify(id=recorder.open(data.get("url", ""), options, data.get("signed_in") is True)), 201
 
     @app.post("/api/schedule")
     def schedule_session():
@@ -655,6 +727,17 @@ def create_app(recorder: ZoomRecorder, config_dir: Path) -> Flask:
         if data.get("permission") is not True:
             raise ServiceError("Confirm that you have permission to record.")
         recorder.record(sid, data.get("minutes", 0))
+        return jsonify(ok=True)
+
+    @app.post("/api/signin")
+    def sign_in():
+        json_body()
+        return jsonify(id=recorder.sign_in()), 201
+
+    @app.delete("/api/signin")
+    def sign_out():
+        json_body()
+        recorder.sign_out()
         return jsonify(ok=True)
 
     @app.post("/api/session/<sid>/stop")
