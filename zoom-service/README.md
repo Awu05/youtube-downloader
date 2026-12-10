@@ -68,7 +68,11 @@ the hardware and CPU portions are saved as separate files.
    browser. You can also choose a recording duration before starting. Download the MKV from
    the dashboard, or click **Delete** beside it to remove it from the server.
 
-Scheduled times use the dashboard browser's time zone. Pending invites and passcodes are
+Scheduled times use the dashboard browser's time zone. Click a scheduled join to edit it.
+The invite link and passcode aren't shown again: leave them blank to keep the saved ones.
+An invite for a different meeting drops the saved passcode, and **Remove the saved passcode**
+clears it.
+Pending invites and passcodes are
 stored in the worker's settings volume and removed when the join opens, expires, or is
 canceled. A pending join can start up to ten minutes late if the worker was busy or offline.
 

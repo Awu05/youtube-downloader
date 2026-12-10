@@ -146,9 +146,13 @@ YTREC_PASSWORD=secret ytrec serve   # http://127.0.0.1:8765 (no login if YTREC_P
 1. Sign in to the main dashboard on port `8765` and select **Record Zoom**.
 2. Paste the invite and click **Join automatically**, or set a **Join time** and click
    **Schedule join**. The date and time use your dashboard browser's time zone.
+   Click a join under **Scheduled joins** to change its time, invite, display name,
+   passcode or recording setting.
 3. Select **Record on join** if you have permission and want unattended recording.
    For manual capture, click **Start recording** after joining. Use **Stop and save**
    and then **Download** or **Delete** under **Recordings**.
+   While a recording runs, the **Record Zoom** tab shows a red dot, and the status line
+   shows how long it has been recording.
 
 Use the preview for sign-in, verification, or prompts automation cannot complete.
 Zoom's waiting-room and browser-join settings still apply. Scheduled joins survive a

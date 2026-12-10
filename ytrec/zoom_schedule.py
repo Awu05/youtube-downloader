@@ -21,7 +21,8 @@ class ScheduledJoin:
     options: JoinOptions
 
     def summary(self) -> dict:
-        return {"id": self.id, "meeting": self.name, "at": self.at, "record": self.options.record}
+        return {"id": self.id, "meeting": self.name, "at": self.at, "name": self.options.name,
+                "record": self.options.record}
 
 
 class JoinSchedule:
