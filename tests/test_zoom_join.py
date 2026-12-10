@@ -1,3 +1,4 @@
+import dataclasses
 import os
 import tempfile
 import time
@@ -112,6 +113,15 @@ class ZoomJoinTests(unittest.TestCase):
         self.assertEqual(404, self.edit(entry["id"], name="Late").status_code)
         self.assertEqual(404, self.edit(entry["id"], url="https://example.com/j/1").status_code)
         self.assertEqual([], self.recorder.state()["scheduled"])
+
+    def test_a_due_join_waiting_for_a_busy_browser_can_still_be_edited(self):
+        entry = self.schedule()
+        due = dataclasses.replace(self.recorder.schedule.entries[entry["id"]], at=time.time() - 60)
+        self.recorder.schedule.save({entry["id"]: due})
+        response = self.edit(entry["id"], name="Renamed")
+        self.assertEqual(200, response.status_code)
+        self.assertEqual((due.at, "Renamed"), (response.get_json()["at"], response.get_json()["name"]))
+        self.assertEqual(400, self.edit(entry["id"], at=time.time() - 30).status_code)
 
     def test_state_reports_how_long_the_recording_has_run(self):
         self.assertIsNone(self.recorder.state()["recording_for"])

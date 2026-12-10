@@ -22,6 +22,8 @@
   #zoom-panel #zoom-edit .row + .row { margin-top:8px; }
   #zoom-panel #zoom-editError { color:var(--accent); }
   #zoom-panel #zoom-editError:empty { display:none; }
+  #zoom-panel #zoom-clock { font-weight:600; font-variant-numeric:tabular-nums; }
+  #zoom-panel #zoom-clock > span:first-child { color:var(--accent); }
   #zoom-panel #zoom-browser {
     width:100%; height:auto; display:block; aspect-ratio:16/9; margin:12px 0;
     border-radius:8px; background:#171a20;
@@ -121,6 +123,7 @@
         <button id="zoom-leave">Leave meeting</button>
       </div>
     </div>
+    <p id="zoom-clock" role="timer" hidden><span aria-hidden="true">● </span>Recording <span id="zoom-elapsed"></span></p>
     <p id="zoom-status" role="status"></p>
     <p id="zoom-error" role="alert"></p>
   </section>
@@ -175,13 +178,18 @@ function render() {
   $("stop").hidden = !recording;
   $("stop").disabled = $("leave").disabled = $("editSave").disabled = $("editClose").disabled = pending;
   $("editPasscode").disabled = $("editClearPasscode").checked;
+  // the ticking clock sits outside the status live region, so screen readers don't re-read it every poll
+  $("clock").hidden = !connected || !recording;
+  $("elapsed").textContent = elapsed(current.recording_for);
   $("status").textContent = !connected ? "" : recording
-    ? `● Recording ${elapsed(current.recording_for)}. ${current.message || `Using ${current.encoder} H.264.`} You can close this dashboard.`
+    ? `Recording. ${current.message || `Using ${current.encoder} H.264.`} You can close this dashboard.`
     : current.saving ? "Saving recording segments to the server."
     : current.message || current.join_status || (active ? "Use the preview to finish joining Zoom before recording." : "");
-  if (recording !== announcedRecording) {
-    announcedRecording = recording;
-    panel.dispatchEvent(new CustomEvent("zoom-recording", {bubbles: true, detail: recording}));
+  // an unreachable worker may have stopped recording, so don't keep claiming it runs
+  const recordingNow = connected && recording;
+  if (recordingNow !== announcedRecording) {
+    announcedRecording = recordingNow;
+    panel.dispatchEvent(new CustomEvent("zoom-recording", {bubbles: true, detail: recordingNow}));
   }
 }
 
@@ -400,7 +408,11 @@ $("sendText").onsubmit = e => {
   preview.focus();
 };
 
+let pollTimer = 0, polling = false;
+
 async function poll() {
+  clearTimeout(pollTimer);
+  polling = true;
   // another dashboard tab still checks in, more slowly, so its recording indicator stays current
   const visible = !pane?.hidden;
   try {
@@ -414,8 +426,12 @@ async function poll() {
     clearPreview();
     render();
   } finally {
-    setTimeout(poll, !visible ? 3000 : current.session ? 700 : 1800);
+    polling = false;
+    pollTimer = setTimeout(poll, pane?.hidden ? 3000 : current.session ? 700 : 1800);
   }
 }
 poll();
+// refresh the preview right away when the Zoom tab is shown again
+if (pane) new MutationObserver(() => { if (!pane.hidden && !polling) poll(); })
+  .observe(pane, {attributes: true, attributeFilter: ["hidden"]});
 </script>
