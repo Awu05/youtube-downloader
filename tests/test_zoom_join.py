@@ -341,6 +341,18 @@ class ZoomJoinTests(unittest.TestCase):
             self.assertEqual(expected, meeting.join_status)
             self.assertIsNotNone(meeting.auto_join)
 
+    def test_back_reaches_the_server_browser_but_other_alt_keys_do_not(self):
+        self.recorder.meeting = Meeting("a" * 32, "Zoom sign-in", Mock(), Mock())
+        with patch.object(self.recorder, "_run") as run:
+            response = self.client.post(f"/api/session/{'a' * 32}/input", headers=self.headers,
+                                        json={"action": "key", "key": "alt+Left"})
+            self.assertEqual(200, response.status_code)
+            run.assert_called_once_with(["xdotool", "key", "--clearmodifiers", "alt+Left"], input_data=None)
+            for key in ("alt+F4", "alt+Right", "ctrl+w"):
+                self.assertEqual(400, self.client.post(f"/api/session/{'a' * 32}/input", headers=self.headers,
+                                                       json={"action": "key", "key": key}).status_code, key)
+            run.assert_called_once()
+
     def test_auto_record_waits_for_computer_audio(self):
         debugger = Mock()
         debugger.join_step.side_effect = ["waiting", "in-meeting", "joined"]

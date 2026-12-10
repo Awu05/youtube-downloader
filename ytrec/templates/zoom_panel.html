@@ -130,6 +130,7 @@
           <button id="zoom-record" class="primary" disabled>Start recording</button>
           <button id="zoom-stop" hidden>Stop and save</button>
         </div>
+        <button type="button" id="zoom-back" title="Go back a page in the server browser">Back</button>
         <button id="zoom-leave">Leave meeting</button>
       </div>
     </div>
@@ -187,7 +188,7 @@ function render() {
   $("record").disabled = pending || !$("permission").checked;
   $("record").hidden = recording;
   $("stop").hidden = !recording;
-  $("stop").disabled = $("leave").disabled = $("editSave").disabled = $("editClose").disabled = pending;
+  $("back").disabled = $("stop").disabled = $("leave").disabled = $("editSave").disabled = $("editClose").disabled = pending;
   $("editPasscode").disabled = $("editClearPasscode").checked;
   $("recordControls").hidden = signingIn;
   $("leave").textContent = signingIn ? "Done" : "Leave meeting";
@@ -384,6 +385,7 @@ $("record").onclick = () => change(`/session/${current.session}/record`, "POST",
 });
 $("stop").onclick = () => change(`/session/${current.session}/stop`, "POST", {});
 $("leave").onclick = () => change(`/session/${current.session}`, "DELETE", {});
+$("back").onclick = () => sendInput({action: "key", key: "alt+Left"});
 $("signIn").onclick = () => change("/signin", "POST", {});
 $("signOut").onclick = () => {
   if (confirm("Remove the saved Zoom sign-in?")) change("/signin", "DELETE", {});

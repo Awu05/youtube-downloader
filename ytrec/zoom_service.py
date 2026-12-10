@@ -39,6 +39,7 @@ ZOOM_PATH = re.compile(r"/(?:(?:j|w|wc/join)/([0-9]{9,11})|my/([a-zA-Z0-9._-]{1,
 KEYS = {
     "Return", "Tab", "shift+Tab", "Escape", "BackSpace", "Delete", "Left", "Right",
     "Up", "Down", "Home", "End", "Page_Up", "Page_Down", "ctrl+a",
+    "alt+Left",  # browser Back; the kiosk window has no toolbar
 }
 LOG = logging.getLogger(__name__)
 SIGNIN_URL = "https://zoom.us/signin"
