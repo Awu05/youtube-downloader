@@ -40,6 +40,7 @@ KEYS = {
     "Up", "Down", "Home", "End", "Page_Up", "Page_Down", "ctrl+a",
 }
 LOG = logging.getLogger(__name__)
+SIGNED_IN_WARNING = "Saved. Sign in to Zoom before this join runs, or it will stop at Zoom's sign-in page."
 
 
 class ServiceError(Exception):
@@ -71,7 +72,7 @@ def join_options(data: dict) -> JoinOptions:
     record = data.get("record", False) is True
     if record and data.get("permission") is not True:
         raise ServiceError("Confirm that you have permission to record.")
-    return JoinOptions(name.strip() or "Meeting Recorder", passcode, record)
+    return JoinOptions(name.strip() or "Meeting Recorder", passcode, record, data.get("signed_in", False) is True)
 
 
 def check_join_time(at) -> None:
@@ -120,6 +121,7 @@ class ZoomRecorder:
         self.notice = ""
         self.schedule_notice = ""
         self.schedule = JoinSchedule((config_dir or runtime) / "zoom-schedule.json")
+        self.profile_dir = (config_dir or runtime) / "zoom-profile"
         self.lock = threading.Lock()
         self.shutdown = threading.Event()
         self.watchdog: threading.Thread | None = None
@@ -275,7 +277,7 @@ class ZoomRecorder:
         entry = ScheduledJoin(uuid.uuid4().hex, name, at, invite, options)
         with self.lock:
             self.schedule.save({**self.schedule.entries, entry.id: entry})
-            self.schedule_notice = ""
+            self._warn_if_signed_out(entry)
         return entry.summary()
 
     def edit_join(self, jid: str, changes: dict) -> dict:
@@ -295,10 +297,21 @@ class ZoomRecorder:
                 "record": changes.get("record", saved.record),
                 # recording that stays on was already permitted when the join was scheduled
                 "permission": changes.get("permission") if "record" in changes else True,
+                "signed_in": changes.get("signed_in", saved.signed_in),
             })
             entry = ScheduledJoin(jid, meeting, changes.get("at", entry.at), url, options)
             self.schedule.save({**self.schedule.entries, jid: entry})
+            self._warn_if_signed_out(entry)
         return entry.summary()
+
+    def _profile_saved(self) -> bool:
+        try:
+            return any(self.profile_dir.iterdir())
+        except FileNotFoundError:
+            return False
+
+    def _warn_if_signed_out(self, entry: ScheduledJoin) -> None:
+        self.schedule_notice = SIGNED_IN_WARNING if entry.options.signed_in and not self._profile_saved() else ""
 
     def cancel_join(self, jid: str) -> None:
         with self.lock:

@@ -69,6 +69,7 @@ class JoinOptions:
     name: str = "Meeting Recorder"
     passcode: str = ""
     record: bool = False
+    signed_in: bool = False
 
 
 class DevToolsPipe:

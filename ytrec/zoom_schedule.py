@@ -22,7 +22,7 @@ class ScheduledJoin:
 
     def summary(self) -> dict:
         return {"id": self.id, "meeting": self.name, "at": self.at, "name": self.options.name,
-                "record": self.options.record}
+                "record": self.options.record, "signed_in": self.options.signed_in}
 
 
 class JoinSchedule:

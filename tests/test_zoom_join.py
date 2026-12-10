@@ -1,4 +1,5 @@
 import dataclasses
+import json
 import os
 import tempfile
 import time
@@ -7,7 +8,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from ytrec.zoom_browser import JoinOptions
-from ytrec.zoom_service import Meeting, ZoomRecorder, create_app
+from ytrec.zoom_service import SIGNED_IN_WARNING, Meeting, ZoomRecorder, create_app
 
 INVITE = "https://team.zoom.us/j/123456789?pwd=private-invite"
 
@@ -128,6 +129,31 @@ class ZoomJoinTests(unittest.TestCase):
         capture = Mock(started_at=time.time() - 65, encoder="cpu")
         self.recorder.meeting = Mock(capture=capture, join_status="")
         self.assertAlmostEqual(65, self.recorder.state()["recording_for"], delta=2)
+
+    def test_old_schedule_files_load_as_guest_joins(self):
+        path = self.root / "config" / "zoom-schedule.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps([{"id": "a" * 32, "name": "123456789", "at": time.time() + 60, "invite": INVITE,
+                                     "options": {"name": "Old", "passcode": "", "record": False}}]), encoding="utf-8")
+        restarted = ZoomRecorder(self.recorder.output, self.root, config_dir=self.root / "config")
+        self.assertFalse(restarted.schedule.entries["a" * 32].options.signed_in)
+        self.assertFalse(restarted.state()["scheduled"][0]["signed_in"])
+
+    def test_signed_in_is_saved_kept_and_editable(self):
+        entry = self.schedule(signed_in=True)
+        self.assertTrue(entry["signed_in"])
+        self.assertTrue(self.edit(entry["id"], name="Renamed").get_json()["signed_in"])
+        self.assertFalse(self.edit(entry["id"], signed_in=False).get_json()["signed_in"])
+        self.assertFalse(self.schedule(signed_in="yes")["signed_in"])
+
+    def test_signed_in_join_without_a_saved_sign_in_warns(self):
+        self.schedule(signed_in=True)
+        self.assertEqual(SIGNED_IN_WARNING, self.recorder.state()["schedule_notice"])
+        self.schedule()
+        self.assertEqual("", self.recorder.state()["schedule_notice"])
+        (self.recorder.profile_dir / "Default").mkdir(parents=True)
+        self.schedule(signed_in=True)
+        self.assertEqual("", self.recorder.state()["schedule_notice"])
 
     def test_auto_record_waits_for_computer_audio(self):
         debugger = Mock()
