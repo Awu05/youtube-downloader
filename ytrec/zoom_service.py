@@ -7,6 +7,7 @@ import logging
 import math
 import os
 import re
+import shutil
 import signal
 import subprocess
 import tempfile
@@ -40,6 +41,7 @@ KEYS = {
     "Up", "Down", "Home", "End", "Page_Up", "Page_Down", "ctrl+a",
 }
 LOG = logging.getLogger(__name__)
+SIGNIN_URL = "https://zoom.us/signin"
 SIGNED_IN_WARNING = "Saved. Sign in to Zoom before this join runs, or it will stop at Zoom's sign-in page."
 
 
@@ -317,6 +319,19 @@ class ZoomRecorder:
             self._warn_if_signed_out(entry)
         return entry.summary()
 
+    def sign_in(self) -> str:
+        with self.lock:
+            return self._open(SIGNIN_URL, "Zoom sign-in", None, saved_profile=True, signing_in=True)
+
+    def sign_out(self) -> None:
+        with self.lock:
+            if self.meeting and self.meeting.saved_profile:
+                raise ServiceError("Close the signed-in Zoom browser before signing out.", 409)
+            if self.profile_dir.exists():
+                shutil.rmtree(self.profile_dir)
+            if any(entry.options.signed_in for entry in self.schedule.entries.values()):
+                self.schedule_notice = SIGNED_IN_WARNING
+
     def _profile_saved(self) -> bool:
         try:
             return any(self.profile_dir.iterdir())
@@ -382,6 +397,8 @@ class ZoomRecorder:
             raise ServiceError("Choose an available recording duration.")
         with self.lock:
             meeting = self._require(session_id)
+            if meeting.signing_in:
+                raise ServiceError("Finish signing in to Zoom before recording.", 409)
             self._begin_recording(meeting, minutes)
 
     def _begin_recording(self, meeting: Meeting, minutes: int) -> None:
@@ -549,6 +566,9 @@ class ZoomRecorder:
                 "join_status": meeting.join_status if meeting else "",
                 "scheduled": [entry.summary() for entry in sorted(self.schedule.entries.values(), key=lambda item: item.at)],
                 "schedule_notice": self.schedule_notice,
+                "zoom_signed_in": self._profile_saved(),
+                "signing_in": bool(meeting and meeting.signing_in),
+                "saved_profile_open": bool(meeting and meeting.saved_profile),
             }
 
     def files(self) -> list[dict]:
@@ -681,6 +701,17 @@ def create_app(recorder: ZoomRecorder, config_dir: Path) -> Flask:
         if data.get("permission") is not True:
             raise ServiceError("Confirm that you have permission to record.")
         recorder.record(sid, data.get("minutes", 0))
+        return jsonify(ok=True)
+
+    @app.post("/api/signin")
+    def sign_in():
+        json_body()
+        return jsonify(id=recorder.sign_in()), 201
+
+    @app.delete("/api/signin")
+    def sign_out():
+        json_body()
+        recorder.sign_out()
         return jsonify(ok=True)
 
     @app.post("/api/session/<sid>/stop")

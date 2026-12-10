@@ -209,6 +209,48 @@ class ZoomJoinTests(unittest.TestCase):
             self.client.post("/api/session", headers=self.headers, json={"url": INVITE, "signed_in": True})
         self.assertTrue(open_meeting.call_args.kwargs["saved_profile"])
 
+    def test_sign_in_session_opens_zoom_signin_without_automation_or_recording(self):
+        with patch.object(self.recorder, "healthy", return_value=True), \
+             patch.object(self.recorder, "_spawn", return_value=Mock()) as spawn:
+            sid = self.client.post("/api/signin", headers=self.headers, json={}).get_json()["id"]
+        page = (Path(self.recorder.meeting.launch_dir.name) / "join.html").read_text(encoding="utf-8")
+        self.assertIn('"https://zoom.us/signin"', page)
+        self.assertIn(f"--user-data-dir={self.recorder.profile_dir}", spawn.call_args[0][0])
+        state = self.recorder.state()
+        self.assertTrue(state["signing_in"] and state["saved_profile_open"])
+        self.assertIsNone(self.recorder.meeting.devtools)
+        self.assertEqual(409, self.client.post(f"/api/session/{sid}/record", headers=self.headers,
+                                               json={"permission": True}).status_code)
+        self.assertEqual(409, self.client.delete("/api/signin", headers=self.headers, json={}).status_code)
+        self.assertEqual(409, self.client.post("/api/signin", headers=self.headers, json={}).status_code)
+
+    def test_done_keeps_the_sign_in_and_sign_out_removes_it(self):
+        with patch.object(self.recorder, "healthy", return_value=True), patch.object(self.recorder, "_spawn"):
+            self.recorder.sign_in()
+        (self.recorder.profile_dir / "Default").mkdir()
+        with patch.object(self.recorder, "_terminate"):
+            self.recorder.leave(self.recorder.meeting.id)
+        self.assertTrue(self.recorder.state()["zoom_signed_in"])
+        self.assertEqual(200, self.client.delete("/api/signin", headers=self.headers, json={}).status_code)
+        self.assertFalse(self.recorder.profile_dir.exists())
+        self.assertFalse(self.recorder.state()["zoom_signed_in"])
+        self.assertEqual(200, self.client.delete("/api/signin", headers=self.headers, json={}).status_code)
+
+    def test_signing_out_with_signed_in_joins_pending_warns(self):
+        (self.recorder.profile_dir / "Default").mkdir(parents=True)
+        self.schedule(signed_in=True)
+        self.assertEqual("", self.recorder.state()["schedule_notice"])
+        self.recorder.sign_out()
+        self.assertEqual(SIGNED_IN_WARNING, self.recorder.state()["schedule_notice"])
+
+    def test_a_join_due_during_sign_in_waits(self):
+        entry = self.schedule()
+        self.recorder.meeting = Meeting("s" * 32, "Zoom sign-in", Mock(), Mock(), saved_profile=True, signing_in=True)
+        with patch.object(self.recorder, "_open") as open_meeting:
+            self.recorder._run_schedule(entry["at"] + 60)
+        open_meeting.assert_not_called()
+        self.assertIn(entry["id"], self.recorder.schedule.entries)
+
     def test_auto_record_waits_for_computer_audio(self):
         debugger = Mock()
         debugger.join_step.side_effect = ["waiting", "in-meeting", "joined"]
