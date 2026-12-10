@@ -41,7 +41,8 @@ class ZoomJoinTests(unittest.TestCase):
             restarted._run_schedule(data["at"] - 1)
             open_meeting.assert_not_called()
             restarted._run_schedule(data["at"] + 1)
-        open_meeting.assert_called_once_with(INVITE, "123456789", JoinOptions("Fixture Recorder", "separate-secret", True))
+        open_meeting.assert_called_once_with(INVITE, "123456789", JoinOptions("Fixture Recorder", "separate-secret", True),
+                                             saved_profile=False)
         self.assertEqual([], restarted.state()["scheduled"])
         self.assertNotIn("secret", restarted.schedule.path.read_text(encoding="utf-8"))
 
@@ -154,6 +155,59 @@ class ZoomJoinTests(unittest.TestCase):
         (self.recorder.profile_dir / "Default").mkdir(parents=True)
         self.schedule(signed_in=True)
         self.assertEqual("", self.recorder.state()["schedule_notice"])
+
+    def launch(self, **kwargs):
+        """Open a session with the browser stubbed out; returns the chromium argv."""
+        with patch.object(self.recorder, "healthy", return_value=True), \
+             patch("ytrec.zoom_service.DevToolsPipe.launch", return_value=(Mock(), Mock())) as pipe, \
+             patch.object(self.recorder, "_spawn", return_value=Mock()) as spawn:
+            self.recorder._open(INVITE, "123456789", kwargs.pop("options", None), **kwargs)
+        return (pipe.call_args or spawn.call_args)[0][0]
+
+    def data_dir(self, args):
+        return Path(next(a for a in args if a.startswith("--user-data-dir=")).split("=", 1)[1])
+
+    def test_guest_join_never_uses_the_saved_profile(self):
+        self.recorder.profile_dir.mkdir(parents=True)
+        args = self.launch(options=JoinOptions())
+        self.assertNotEqual(self.recorder.profile_dir, self.data_dir(args))
+        self.assertFalse(self.recorder.meeting.saved_profile)
+
+    def test_signed_in_join_reuses_the_saved_profile_and_clears_stale_locks(self):
+        profile = self.recorder.profile_dir
+        profile.mkdir(parents=True)
+        for lock in ("SingletonLock", "SingletonCookie", "SingletonSocket"):
+            (profile / lock).write_text("old-container", encoding="ascii")
+        args = self.launch(options=JoinOptions(signed_in=True), saved_profile=True)
+        self.assertEqual(profile, self.data_dir(args))
+        self.assertEqual([], list(profile.glob("Singleton*")))
+        self.assertFalse((profile / "join.html").exists())
+        launch_dir = Path(self.recorder.meeting.launch_dir.name)
+        with patch.object(self.recorder, "_terminate"):
+            self.recorder._leave()
+        self.assertTrue(profile.is_dir())
+        self.assertFalse(launch_dir.exists())
+
+    @unittest.skipUnless(os.name == "posix", "POSIX symlinks")
+    def test_dangling_singleton_lock_is_removed(self):
+        self.recorder.profile_dir.mkdir(parents=True)
+        os.symlink("old-host-12345", self.recorder.profile_dir / "SingletonLock")
+        self.launch(saved_profile=True)
+        self.assertFalse(os.path.lexists(self.recorder.profile_dir / "SingletonLock"))
+
+    @unittest.skipUnless(os.name == "posix", "POSIX permissions")
+    def test_saved_profile_is_private(self):
+        self.launch(saved_profile=True)
+        self.assertEqual(0o700, self.recorder.profile_dir.stat().st_mode & 0o777)
+
+    def test_scheduled_and_manual_joins_pass_the_signed_in_choice(self):
+        entry = self.schedule(signed_in=True)
+        with patch.object(self.recorder, "_open") as open_meeting:
+            self.recorder._run_schedule(entry["at"] + 1)
+        self.assertTrue(open_meeting.call_args.kwargs["saved_profile"])
+        with patch.object(self.recorder, "_open", return_value="b" * 32) as open_meeting:
+            self.client.post("/api/session", headers=self.headers, json={"url": INVITE, "signed_in": True})
+        self.assertTrue(open_meeting.call_args.kwargs["saved_profile"])
 
     def test_auto_record_waits_for_computer_audio(self):
         debugger = Mock()

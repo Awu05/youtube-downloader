@@ -95,12 +95,14 @@ class Capture:
 class Meeting:
     id: str
     name: str
-    profile: tempfile.TemporaryDirectory
+    launch_dir: tempfile.TemporaryDirectory
     browser: subprocess.Popen
     capture: Capture | None = None
     devtools: DevToolsPipe | None = None
     auto_join: JoinOptions | None = None
     join_status: str = ""
+    saved_profile: bool = False
+    signing_in: bool = False
 
 
 class ZoomRecorder:
@@ -210,20 +212,30 @@ class ZoomRecorder:
             raise ServiceError("This Zoom session is no longer open.", 404)
         return self.meeting
 
-    def open(self, url: str, options: JoinOptions | None = None) -> str:
+    def open(self, url: str, options: JoinOptions | None = None, saved_profile: bool = False) -> str:
         invite, name = parse_invite(url)
         with self.lock:
-            return self._open(invite, name, options)
+            return self._open(invite, name, options, saved_profile=saved_profile)
 
-    def _open(self, invite: str, name: str, options: JoinOptions | None) -> str:
+    def _prepare_profile(self) -> Path:
+        self.profile_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(self.profile_dir, 0o700)
+        # Chromium refuses a profile whose locks name a previous container
+        for lock in self.profile_dir.glob("Singleton*"):
+            lock.unlink(missing_ok=True)
+        return self.profile_dir
+
+    def _open(self, invite: str, name: str, options: JoinOptions | None, *,
+              saved_profile: bool = False, signing_in: bool = False) -> str:
         if self.meeting:
             raise ServiceError("Leave the current meeting before opening another invite.", 409)
         if not self.healthy():
             raise ServiceError("The server browser display or audio is unavailable.", 503)
-        profile = tempfile.TemporaryDirectory(prefix="browser-", dir=self.runtime)
+        launch_dir = tempfile.TemporaryDirectory(prefix="browser-", dir=self.runtime)
         debugger = None
         try:
-            launch_page = Path(profile.name) / "join.html"
+            profile = self._prepare_profile() if saved_profile else Path(launch_dir.name) / "profile"
+            launch_page = Path(launch_dir.name) / "join.html"
             target = json.dumps(invite).replace("<", r"\u003c")
             launch_page.write_text(
                 '<meta name="referrer" content="no-referrer">'
@@ -232,16 +244,17 @@ class ZoomRecorder:
             args = [
                 "chromium", "--disable-setuid-sandbox", "--no-first-run", "--no-default-browser-check",
                 "--disable-sync", "--disable-gpu", "--kiosk", "--lang=en-US", f"--window-size={WIDTH},{HEIGHT}",
-                f"--user-data-dir={profile.name}", f"--app={launch_page.as_uri()}",
+                f"--user-data-dir={profile}", f"--app={launch_page.as_uri()}",
             ]
             if options:
                 browser, debugger = DevToolsPipe.launch(args, self.env)
             else:
                 browser = self._spawn(args)
         except OSError:
-            profile.cleanup()
+            launch_dir.cleanup()
             raise ServiceError("Could not launch the server browser.", 503) from None
-        self.meeting = Meeting(uuid.uuid4().hex, name, profile, browser, devtools=debugger, auto_join=options)
+        self.meeting = Meeting(uuid.uuid4().hex, name, launch_dir, browser, devtools=debugger, auto_join=options,
+                               saved_profile=saved_profile, signing_in=signing_in)
         if options:
             self.meeting.join_status = "Opening Zoom for automatic join."
         self.notice = ""
@@ -327,7 +340,7 @@ class ZoomRecorder:
                 self.schedule.save({key: job for key, job in self.schedule.entries.items() if key != entry.id})
                 self.schedule_notice = f"Missed scheduled join for meeting {entry.name}."
             elif not self.meeting:
-                self._open(entry.invite, entry.name, entry.options)
+                self._open(entry.invite, entry.name, entry.options, saved_profile=entry.options.signed_in)
                 self.schedule.save({key: job for key, job in self.schedule.entries.items() if key != entry.id})
                 return
 
@@ -510,7 +523,7 @@ class ZoomRecorder:
         self._terminate(meeting.browser)
         if meeting.devtools:
             meeting.devtools.close()
-        meeting.profile.cleanup()
+        meeting.launch_dir.cleanup()
         self.meeting = None
         if message:
             self.notice = " ".join(filter(None, (message, self.notice)))
@@ -636,7 +649,7 @@ def create_app(recorder: ZoomRecorder, config_dir: Path) -> Flask:
     def open_session():
         data = json_body()
         options = join_options(data) if data.get("auto") is True else None
-        return jsonify(id=recorder.open(data.get("url", ""), options)), 201
+        return jsonify(id=recorder.open(data.get("url", ""), options, data.get("signed_in") is True)), 201
 
     @app.post("/api/schedule")
     def schedule_session():
