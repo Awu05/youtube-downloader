@@ -17,6 +17,9 @@ ZOOM_HOST = re.compile(r"(?:[a-z0-9-]+\.)*zoom\.(?:us|com)")
 JOIN_STEP = r"""
 ({name, passcode}) => {
   if (location.protocol !== "https:" || !/^(?:[a-z0-9-]+\.)*zoom\.(?:us|com)$/.test(location.hostname)) return "manual";
+  const body = (document.body?.innerText || "").toLowerCase();
+  if (/^\/signin(?:\/|$)/.test(location.pathname)
+      || /authorized attendees only|authenticated users only|only (?:signed-in|authenticated) users/.test(body)) return "signin";
   const visible = el => el.getClientRects().length && getComputedStyle(el).visibility === "visible"
     && !el.closest('[aria-hidden="true"], [hidden]');
   const label = el => (el.getAttribute("aria-label") || el.innerText || el.value || el.title || "")
@@ -35,7 +38,6 @@ JOIN_STEP = r"""
     if (audio) return click(audio);
     return find(/^(?:unmute|mute)(?: (?:my )?audio)?(?:[\s,.(]|$)/) ? "joined" : "in-meeting";
   }
-  const body = (document.body?.innerText || "").toLowerCase();
   if (/host will let you in|waiting room|waiting for (?:the )?host|wait for (?:the )?host/.test(body)) return "waiting";
   if (/incorrect passcode|invalid passcode|wrong passcode/.test(body)) return "passcode";
   const inputs = [...document.querySelectorAll('input:not([type=hidden])')].filter(el => visible(el) && !el.disabled);

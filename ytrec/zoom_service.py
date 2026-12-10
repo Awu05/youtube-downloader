@@ -276,6 +276,8 @@ class ZoomRecorder:
             "joining": "Joining Zoom and connecting to computer audio.",
             "in-meeting": "Joined Zoom. Connect to computer audio in the preview.",
             "joined": "Joined Zoom with computer audio.",
+            "signin": "Zoom wants a signed-in account. Sign in through the preview." if options.signed_in
+            else "This meeting needs a signed-in Zoom account. Schedule it with Join signed in.",
         }.get(step, "Check the browser preview for Zoom’s current status.")
         if step == "joined":
             meeting.auto_join = None

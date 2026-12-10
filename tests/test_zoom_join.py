@@ -251,6 +251,17 @@ class ZoomJoinTests(unittest.TestCase):
         open_meeting.assert_not_called()
         self.assertIn(entry["id"], self.recorder.schedule.entries)
 
+    def test_sign_in_page_is_reported_and_the_join_keeps_waiting(self):
+        for signed_in, expected in ((True, "Zoom wants a signed-in account. Sign in through the preview."),
+                                    (False, "This meeting needs a signed-in Zoom account. Schedule it with Join signed in.")):
+            debugger = Mock()
+            debugger.join_step.return_value = "signin"
+            meeting = Meeting("session", "123456789", Mock(), Mock(), devtools=debugger,
+                              auto_join=JoinOptions(signed_in=signed_in))
+            self.recorder._advance_join(meeting)
+            self.assertEqual(expected, meeting.join_status)
+            self.assertIsNotNone(meeting.auto_join)
+
     def test_auto_record_waits_for_computer_audio(self):
         debugger = Mock()
         debugger.join_step.side_effect = ["waiting", "in-meeting", "joined"]
