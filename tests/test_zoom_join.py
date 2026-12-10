@@ -147,18 +147,42 @@ class ZoomJoinTests(unittest.TestCase):
         self.assertFalse(self.edit(entry["id"], signed_in=False).get_json()["signed_in"])
         self.assertFalse(self.schedule(signed_in="yes")["signed_in"])
 
-    def test_signed_in_join_without_a_saved_sign_in_warns(self):
-        self.schedule(signed_in=True)
-        self.assertEqual(SIGNED_IN_WARNING, self.recorder.state()["schedule_notice"])
+    def notice(self):
+        return self.recorder.state()["schedule_notice"]
+
+    def test_the_sign_in_warning_follows_pending_signed_in_joins(self):
+        entry = self.schedule(signed_in=True)
+        self.assertEqual(SIGNED_IN_WARNING, self.notice())
         self.schedule()
-        self.assertEqual("", self.recorder.state()["schedule_notice"])
+        self.assertEqual(SIGNED_IN_WARNING, self.notice(), "a guest join must not hide it")
         # a profile left behind by a join that never signed in isn't a saved sign-in
         (self.recorder.profile_dir / "Default").mkdir(parents=True)
-        self.schedule(signed_in=True)
-        self.assertEqual(SIGNED_IN_WARNING, self.recorder.state()["schedule_notice"])
-        (self.recorder.profile_dir / SIGNED_IN_MARKER).touch()
-        self.schedule(signed_in=True)
-        self.assertEqual("", self.recorder.state()["schedule_notice"])
+        self.assertEqual(SIGNED_IN_WARNING, self.notice())
+        marker = self.recorder.profile_dir / SIGNED_IN_MARKER
+        marker.touch()
+        self.assertEqual("", self.notice(), "signing in clears it")
+        marker.unlink()
+        self.edit(entry["id"], signed_in=False)
+        self.assertEqual("", self.notice())
+        self.edit(entry["id"], signed_in=True)
+        self.assertEqual(SIGNED_IN_WARNING, self.notice())
+        self.client.delete(f"/api/schedule/{entry['id']}", headers=self.headers, json={})
+        self.assertEqual("", self.notice())
+
+    def test_editing_a_join_keeps_an_unread_missed_join_notice(self):
+        entry = self.schedule()
+        self.recorder.schedule_notice = "Missed scheduled join for meeting 999999999."
+        self.edit(entry["id"], name="Renamed")
+        self.assertEqual("Missed scheduled join for meeting 999999999.", self.notice())
+
+    def test_schedule_files_with_unknown_option_fields_still_load(self):
+        path = self.root / "config" / "zoom-schedule.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps([{"id": "b" * 32, "name": "123456789", "at": time.time() + 60, "invite": INVITE,
+                                     "options": {"name": "Next", "passcode": "", "record": False, "signed_in": True,
+                                                 "added_in_a_later_version": 1}}]), encoding="utf-8")
+        restarted = ZoomRecorder(self.recorder.output, self.root, config_dir=self.root / "config")
+        self.assertEqual(JoinOptions("Next", "", False, True), restarted.schedule.entries["b" * 32].options)
 
     def test_leaving_a_saved_profile_closes_chromium_through_devtools_first(self):
         # a signal kills Chromium before it writes a fresh login; Browser.close saves it
@@ -168,11 +192,15 @@ class ZoomJoinTests(unittest.TestCase):
         browser.wait.side_effect = lambda timeout: calls.append("wait")
         devtools = Mock()
         devtools.call.side_effect = lambda method: calls.append(method)
-        broken = Mock()
-        broken.call.side_effect = TimeoutError("Chromium did not respond.")
+        def pipe_closes_first(method):
+            calls.append(method)
+            raise OSError("Chromium closed the DevTools pipe.")
+        closing = Mock()
+        closing.call.side_effect = pipe_closes_first
         with patch.object(self.recorder, "_terminate", side_effect=lambda proc: calls.append("terminate")):
             for tools, saved, expected in ((devtools, True, ["Browser.close", "wait", "terminate"]),
-                                           (broken, True, ["terminate"]),
+                                           # Chromium may drop the pipe before replying; it is still shutting down
+                                           (closing, True, ["Browser.close", "wait", "terminate"]),
                                            (devtools, False, ["terminate"])):
                 calls.clear()
                 self.recorder.meeting = Meeting("s" * 32, "Zoom", Mock(), browser, devtools=tools, saved_profile=saved)
@@ -262,6 +290,29 @@ class ZoomJoinTests(unittest.TestCase):
         self.assertFalse(self.recorder.profile_dir.exists())
         self.assertFalse(self.recorder.state()["zoom_signed_in"])
         self.assertEqual(200, self.client.delete("/api/signin", headers=self.headers, json={}).status_code)
+
+    def test_a_sign_in_browser_that_exits_by_itself_is_not_a_saved_sign_in(self):
+        with patch.object(self.recorder, "healthy", return_value=True), \
+             patch("ytrec.zoom_service.DevToolsPipe.launch", return_value=(Mock(), Mock())):
+            self.recorder.sign_in()
+        with patch.object(self.recorder, "_terminate"):
+            self.recorder._leave("The meeting browser closed.")
+        self.assertFalse(self.recorder.state()["zoom_signed_in"])
+
+    def test_signing_in_through_the_preview_during_a_join_is_remembered(self):
+        self.recorder.profile_dir.mkdir(parents=True)
+        for saved_profile, steps, remembered in ((True, ["waiting", "joined"], False),
+                                                 (True, ["signin", "manual", "waiting"], True)):
+            (self.recorder.profile_dir / SIGNED_IN_MARKER).unlink(missing_ok=True)
+            debugger = Mock()
+            debugger.join_step.side_effect = steps
+            meeting = Meeting("session", "123456789", Mock(), Mock(), devtools=debugger,
+                              auto_join=JoinOptions(signed_in=True), saved_profile=saved_profile)
+            for step in steps[:-1]:
+                self.recorder._advance_join(meeting)
+                self.assertFalse(self.recorder.state()["zoom_signed_in"], step)
+            self.recorder._advance_join(meeting)
+            self.assertEqual(remembered, self.recorder.state()["zoom_signed_in"], steps)
 
     def test_signing_out_with_signed_in_joins_pending_warns(self):
         self.recorder.profile_dir.mkdir(parents=True)

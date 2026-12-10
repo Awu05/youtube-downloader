@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
 from .zoom_browser import JoinOptions
@@ -34,7 +34,9 @@ class JoinSchedule:
             items = []
         self.entries = {}
         for item in items:
-            options = JoinOptions(**item.pop("options"))
+            # skip option fields a newer version added, so a rolled-back worker still starts
+            known = {option.name for option in fields(JoinOptions)}
+            options = JoinOptions(**{k: v for k, v in item.pop("options").items() if k in known})
             entry = ScheduledJoin(**item, options=options)
             self.entries[entry.id] = entry
 

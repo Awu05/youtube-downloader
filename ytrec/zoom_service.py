@@ -43,7 +43,7 @@ KEYS = {
 LOG = logging.getLogger(__name__)
 SIGNIN_URL = "https://zoom.us/signin"
 SIGNED_IN_MARKER = "ytrec-signed-in"
-SIGNED_IN_WARNING = "Saved. Sign in to Zoom before this join runs, or it will stop at Zoom's sign-in page."
+SIGNED_IN_WARNING = "Sign in to Zoom before your signed-in joins run, or they will stop at Zoom's sign-in page."
 
 
 class ServiceError(Exception):
@@ -106,6 +106,7 @@ class Meeting:
     join_status: str = ""
     saved_profile: bool = False
     signing_in: bool = False
+    stopped_at_signin: bool = False
 
 
 class ZoomRecorder:
@@ -280,6 +281,13 @@ class ZoomRecorder:
             "signin": "Zoom wants a signed-in account. Sign in through the preview." if options.signed_in
             else "This meeting needs a signed-in Zoom account. Schedule it with Join signed in.",
         }.get(step, "Check the browser preview for Zoom’s current status.")
+        if step == "signin":
+            meeting.stopped_at_signin = True
+        elif meeting.stopped_at_signin and step in ("waiting", "passcode", "in-meeting", "joined"):
+            # the owner signed in through the preview, and the saved profile now keeps that login
+            meeting.stopped_at_signin = False
+            if meeting.saved_profile:
+                self._mark_signed_in()
         if step == "joined":
             meeting.auto_join = None
             if options.record and not meeting.capture:
@@ -295,7 +303,7 @@ class ZoomRecorder:
         entry = ScheduledJoin(uuid.uuid4().hex, name, at, invite, options)
         with self.lock:
             self.schedule.save({**self.schedule.entries, entry.id: entry})
-            self._warn_if_signed_out(entry)
+            self.schedule_notice = ""
         return entry.summary()
 
     def edit_join(self, jid: str, changes: dict) -> dict:
@@ -319,7 +327,6 @@ class ZoomRecorder:
             })
             entry = ScheduledJoin(jid, meeting, changes.get("at", entry.at), url, options)
             self.schedule.save({**self.schedule.entries, jid: entry})
-            self._warn_if_signed_out(entry)
         return entry.summary()
 
     def sign_in(self) -> str:
@@ -332,15 +339,20 @@ class ZoomRecorder:
                 raise ServiceError("Close the signed-in Zoom browser before signing out.", 409)
             if self.profile_dir.exists():
                 shutil.rmtree(self.profile_dir)
-            if any(entry.options.signed_in for entry in self.schedule.entries.values()):
-                self.schedule_notice = SIGNED_IN_WARNING
 
     def _profile_saved(self) -> bool:
         # a profile left by a signed-in join that never signed in doesn't count
         return (self.profile_dir / SIGNED_IN_MARKER).is_file()
 
-    def _warn_if_signed_out(self, entry: ScheduledJoin) -> None:
-        self.schedule_notice = SIGNED_IN_WARNING if entry.options.signed_in and not self._profile_saved() else ""
+    def _mark_signed_in(self) -> None:
+        try:
+            (self.profile_dir / SIGNED_IN_MARKER).touch()
+        except OSError:
+            LOG.exception("Could not record the Zoom sign-in")
+
+    def _signed_in_warning(self) -> str:
+        pending = any(entry.options.signed_in for entry in self.schedule.entries.values())
+        return SIGNED_IN_WARNING if pending and not self._profile_saved() else ""
 
     def cancel_join(self, jid: str) -> None:
         with self.lock:
@@ -542,26 +554,27 @@ class ZoomRecorder:
             # a signal kills Chromium before it writes a fresh login to the profile; a normal close saves it
             try:
                 meeting.devtools.call("Browser.close")
+            except (OSError, ValueError):
+                pass  # Chromium can drop the pipe before replying while it shuts down
+            try:
                 meeting.browser.wait(timeout=10)
-            except (OSError, ValueError, subprocess.TimeoutExpired):
+            except subprocess.TimeoutExpired:
                 LOG.warning("Chromium did not close cleanly; the saved Zoom profile may miss recent changes")
         self._terminate(meeting.browser)
         if meeting.devtools:
             meeting.devtools.close()
         meeting.launch_dir.cleanup()
-        if meeting.signing_in:
-            try:
-                (self.profile_dir / SIGNED_IN_MARKER).touch()
-            except OSError:
-                LOG.exception("Could not record the Zoom sign-in")
         self.meeting = None
         if message:
             self.notice = " ".join(filter(None, (message, self.notice)))
 
     def leave(self, session_id: str) -> None:
         with self.lock:
-            self._require(session_id)
+            meeting = self._require(session_id)
             self._leave()
+            # Done ends a sign-in session; a browser that exits by itself proves no sign-in
+            if meeting.signing_in:
+                self._mark_signed_in()
 
     def state(self) -> dict:
         with self.lock:
@@ -578,7 +591,7 @@ class ZoomRecorder:
                 "message": self.notice,
                 "join_status": meeting.join_status if meeting else "",
                 "scheduled": [entry.summary() for entry in sorted(self.schedule.entries.values(), key=lambda item: item.at)],
-                "schedule_notice": self.schedule_notice,
+                "schedule_notice": self.schedule_notice or self._signed_in_warning(),
                 "zoom_signed_in": self._profile_saved(),
                 "signing_in": bool(meeting and meeting.signing_in),
                 "saved_profile_open": bool(meeting and meeting.saved_profile),
