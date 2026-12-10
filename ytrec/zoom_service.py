@@ -402,7 +402,9 @@ class ZoomRecorder:
         else:
             raise ServiceError("Unsupported browser input.")
         with self.lock:
-            self._require(session_id)
+            meeting = self._require(session_id)
+            if args[-1] == "alt+Left" and meeting.capture:
+                raise ServiceError("Stop recording before going back: it would leave the meeting.", 409)
             try:
                 self._run(["xdotool", *args], input_data=text_input)
             except (subprocess.SubprocessError, OSError):
@@ -554,18 +556,7 @@ class ZoomRecorder:
         meeting = self.meeting
         self._finish(meeting)
         if meeting.saved_profile and meeting.browser.poll() is None:
-            # a signal kills Chromium before it writes a fresh login to the profile; a normal close saves it
-            try:
-                if meeting.devtools:
-                    meeting.devtools.call("Browser.close")
-                else:
-                    self._run(["xdotool", "key", "--clearmodifiers", "ctrl+shift+w"])
-            except (OSError, ValueError, subprocess.SubprocessError):
-                pass  # Chromium can drop the pipe before replying while it shuts down
-            try:
-                meeting.browser.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                LOG.warning("Chromium did not close cleanly; the saved Zoom profile may miss recent changes")
+            self._close_saved_browser(meeting)
         self._terminate(meeting.browser)
         if meeting.devtools:
             meeting.devtools.close()
@@ -573,6 +564,25 @@ class ZoomRecorder:
         self.meeting = None
         if message:
             self.notice = " ".join(filter(None, (message, self.notice)))
+
+    def _close_saved_browser(self, meeting: Meeting) -> None:
+        """A signal kills Chromium before it writes a fresh login to the profile; a normal close saves it."""
+        if meeting.devtools:
+            steps = [(lambda: meeting.devtools.call("Browser.close"), 10)]
+        else:
+            # the shortcut closes only the focused window, such as a sign-in popup, so repeat it
+            steps = [(lambda: self._run(["xdotool", "key", "--clearmodifiers", "ctrl+shift+w"]), 3)] * 3
+        for close, timeout in steps:
+            try:
+                close()
+            except (OSError, ValueError, subprocess.SubprocessError):
+                pass  # Chromium can drop the pipe before replying while it shuts down
+            try:
+                meeting.browser.wait(timeout=timeout)
+                return
+            except subprocess.TimeoutExpired:
+                continue
+        LOG.warning("Chromium did not close cleanly; the saved Zoom profile may miss recent changes")
 
     def leave(self, session_id: str) -> None:
         with self.lock:

@@ -191,6 +191,8 @@ function render() {
   $("back").disabled = $("stop").disabled = $("leave").disabled = $("editSave").disabled = $("editClose").disabled = pending;
   $("editPasscode").disabled = $("editClearPasscode").checked;
   $("recordControls").hidden = signingIn;
+  // going back in a meeting leaves the call, so never offer it while recording
+  $("back").hidden = recording;
   $("leave").textContent = signingIn ? "Done" : "Leave meeting";
   $("account").textContent = !connected ? "" : signingIn ? "Signing in to Zoom."
     : current.zoom_signed_in ? "Zoom sign-in saved for signed-in joins." : "No Zoom sign-in saved.";
@@ -385,7 +387,11 @@ $("record").onclick = () => change(`/session/${current.session}/record`, "POST",
 });
 $("stop").onclick = () => change(`/session/${current.session}/stop`, "POST", {});
 $("leave").onclick = () => change(`/session/${current.session}`, "DELETE", {});
-$("back").onclick = () => sendInput({action: "key", key: "alt+Left"});
+$("back").onclick = () => {
+  if (current.signing_in || confirm("Go back a page in the server browser? In a meeting, this leaves the call.")) {
+    sendInput({action: "key", key: "alt+Left"});
+  }
+};
 $("signIn").onclick = () => change("/signin", "POST", {});
 $("signOut").onclick = () => {
   if (confirm("Remove the saved Zoom sign-in?")) change("/signin", "DELETE", {});

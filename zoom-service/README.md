@@ -84,7 +84,8 @@ in `/data/zoom-profile` and opens it for joins marked **Join signed in**, whethe
 manual or scheduled. If Zoom has signed the profile out, the join stops at Zoom's sign-in page
 and asks you to sign in through the preview. Google sign-in only works from **Sign in to Zoom**:
 Google refuses browsers that are being automated, which an automatic join is. The server browser has no toolbar, so use **Back** under
-the preview to leave a page you didn't mean to open. **Sign out of Zoom** deletes the profile.
+the preview to leave a page you didn't mean to open. Back asks first outside sign-in, because in a
+meeting it leaves the call, and it isn't available while recording. **Sign out of Zoom** deletes the profile.
 
 The profile folder (`zoom-settings/zoom-profile/` in the Portainer stack) holds a working Zoom
 login. Protect it like a password.

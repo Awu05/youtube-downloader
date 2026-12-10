@@ -1,6 +1,7 @@
 import dataclasses
 import json
 import os
+import subprocess
 import tempfile
 import time
 import unittest
@@ -356,6 +357,33 @@ class ZoomJoinTests(unittest.TestCase):
                 self.assertEqual(400, self.client.post(f"/api/session/{'a' * 32}/input", headers=self.headers,
                                                        json={"action": "key", "key": key}).status_code, key)
             run.assert_called_once()
+
+    def test_back_is_refused_while_recording(self):
+        # going back in a meeting leaves the call while the capture keeps running
+        self.recorder.meeting = Meeting("a" * 32, "123456789", Mock(), Mock(), capture=Mock())
+        with patch.object(self.recorder, "_run") as run:
+            response = self.client.post(f"/api/session/{'a' * 32}/input", headers=self.headers,
+                                        json={"action": "key", "key": "alt+Left"})
+        self.assertEqual(409, response.status_code)
+        run.assert_not_called()
+
+    def test_done_repeats_the_close_shortcut_until_chromium_exits(self):
+        # Ctrl+Shift+W closes only the focused window, e.g. a sign-in popup, so press it again
+        calls = []
+        browser = Mock()
+        browser.poll.return_value = None
+        waits = iter([subprocess.TimeoutExpired("chromium", 3), None])
+        def wait(timeout):
+            calls.append(f"wait {timeout}")
+            outcome = next(waits)
+            if outcome:
+                raise outcome
+        browser.wait.side_effect = wait
+        self.recorder.meeting = Meeting("s" * 32, "Zoom sign-in", Mock(), browser, saved_profile=True)
+        with patch.object(self.recorder, "_terminate", side_effect=lambda proc: calls.append("terminate")), \
+             patch.object(self.recorder, "_run", side_effect=lambda args, **kw: calls.append(args[-1])):
+            self.recorder._leave()
+        self.assertEqual(["ctrl+shift+w", "wait 3", "ctrl+shift+w", "wait 3", "terminate"], calls)
 
     def test_auto_record_waits_for_computer_audio(self):
         debugger = Mock()
